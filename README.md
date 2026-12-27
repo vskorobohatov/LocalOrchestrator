@@ -110,8 +110,10 @@ workflows/          ComfyUI API-format templates + prompt-slot metadata
 
 - One job runs at a time; the rest queue. Cancellation stops between phases (ComfyUI-side
   interrupt is a later addition).
-- Text jobs use whatever strata profile is loaded, or start `default_model` from the config
-  (Qwen4 by default; switch to a lighter profile there for faster orchestration).
+- Text jobs start `default_model` from the config (Inkling-2-Mini SQ-20 128K by default - a fast
+  decision model that also does LLM routing whenever strata is already loaded). If the model
+  decides it cannot answer the request well, it calls an `escalate` tool: the job swaps strata to
+  `escalation_model` (Qwen4 by default) and re-runs the prompt there, exactly once per job.
 - LLM prompt-refinement before image generation is deliberately not done in v1: it would cost
   two multi-minute model load cycles per picture.
 - Jobs interrupted by an orchestrator restart are marked failed on the next start.

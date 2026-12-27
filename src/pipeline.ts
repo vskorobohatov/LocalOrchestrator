@@ -105,7 +105,10 @@ export class JobPipeline {
     this.store.update(id, { state: "acquiring", phase: decision.tool === "image" ? "preparing ComfyUI (may take minutes on first start)" : "preparing the language model (may take minutes on first start)" });
     await this.arbiter.runExclusive(async () => {
       if (this.isCancelled(id)) return;
-      await this.arbiter.acquire(decision.tool === "image" ? "comfyui" : "strata");
+      await this.arbiter.acquire(
+        decision.tool === "image" ? "comfyui" : "strata",
+        decision.tool === "image" ? undefined : this.config.strata.default_model,
+      );
       if (this.isCancelled(id)) return;
 
       this.store.update(id, { state: "running", phase: decision.tool === "image" ? "generating the image" : "thinking" });
@@ -118,8 +121,17 @@ export class JobPipeline {
         if (this.config.comfyui.free_after_job) await this.arbiter.freeComfyModels();
         this.store.update(id, { state: "done", phase: "done", resultImages: result.images, finishedAt: Date.now() });
       } else {
-        const result = await runTextJob(this.config, decision.prompt);
-        this.store.update(id, { state: "done", phase: "done", resultText: result.text, finishedAt: Date.now() });
+        // First pass on the default (decision) model, with the escalate tool offered.
+        let result = await runTextJob(this.config, decision.prompt, { allowEscalation: true });
+        if (result.escalated === true) {
+          // Exactly one escalation per job: swap the card to the capable profile and re-run.
+          this.store.update(id, { phase: `escalating to ${this.config.strata.escalation_model}: ${result.escalateReason ?? "no reason given"}` });
+          await this.arbiter.acquire("strata", this.config.strata.escalation_model);
+          if (this.isCancelled(id)) return;
+          this.store.update(id, { phase: "thinking on the escalated model" });
+          result = await runTextJob(this.config, decision.prompt, { allowEscalation: false });
+        }
+        this.store.update(id, { state: "done", phase: "done", model: result.model, escalated: result.escalated === true, resultText: result.text ?? "", finishedAt: Date.now() });
       }
     });
   }

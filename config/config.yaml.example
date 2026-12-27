@@ -21,8 +21,12 @@ strata:
   api_key: ${STRATA_API_KEY}
   service_id: strata-v2
   model_field: model
-  # Qwen4 by default; switch to a lighter profile here (or per request) for faster orchestration.
-  default_model: qwen4-35b-a3b-ud-q8_k_xl-1m
+  # Fast decision model: routes ambiguous prompts and takes the first pass at text jobs.
+  # Must be one of the RC card's model option values.
+  default_model: inkling-2-mini-sq-20-128k
+  # More capable fallback: text jobs are re-run on this profile when the decision model
+  # asks for escalation via tool-calling.
+  escalation_model: qwen4-35b-a3b-ud-q8_k_xl-1m
   request_timeout_seconds: 600
 
 comfyui:

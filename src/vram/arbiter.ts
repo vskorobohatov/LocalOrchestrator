@@ -112,12 +112,44 @@ export class VramArbiter {
   }
 
   /**
-   * Make sure `wanted` owns the card. Evicts the current holder first when needed.
+   * The model strata actually has loaded, per its unauthenticated /health endpoint - the
+   * source of truth even when the service was started by hand. Null when strata is not answering.
+   */
+  private async loadedStrataModel(): Promise<string | null> {
+    try {
+      const response = await fetch(`${this.config.strata.url}/health`, { signal: AbortSignal.timeout(5_000) });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { model?: string };
+      return typeof data.model === "string" && data.model.length > 0 ? data.model : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Make sure `wanted` owns the card with the `model` profile when one is given.
+   * Evicts the current holder first when needed - including a strata instance that is
+   * up but running a different profile, which gets swapped (unload -> VRAM wait -> reload).
    * `model` selects the strata profile through the RC card's field when starting strata.
    */
   async acquire(wanted: "strata" | "comfyui", model?: string): Promise<void> {
     await this.reconcile();
-    if (this.owner === wanted) return;
+    if (this.owner === wanted) {
+      if (wanted === "strata" && model !== undefined) {
+        const loaded = await this.loadedStrataModel();
+        // Strata reports bare model names ("inkling-2-mini-sq-20") while RC option values
+        // carry profile suffixes ("inkling-2-mini-sq-20-128k") - match on prefix either way.
+        // An unverifiable probe keeps the current instance: a wrong-model job is cheaper
+        // than a needless multi-minute restart.
+        if (loaded === null || loaded === model || model.startsWith(loaded) || loaded.startsWith(model)) return;
+        // Wrong profile on the card: swap it for the requested one.
+        await this.rc.stopService(this.config.strata.service_id);
+        this.owner = "none";
+        await this.waitForVramFreed();
+      } else {
+        return;
+      }
+    }
 
     const evictId = this.serviceIdFor(this.owner);
     if (evictId !== null) {

@@ -55,6 +55,8 @@ const strataSchema = z.object({
   /** Field key of the model selector on the RC card, and the profile values it accepts. */
   model_field: z.string().min(1).default("model"),
   default_model: z.string().min(1),
+  /** Capable fallback profile: text jobs re-run here when the default model escalates. */
+  escalation_model: z.string().min(1),
   request_timeout_seconds: z.number().int().min(10).max(3600).default(600),
 });
 

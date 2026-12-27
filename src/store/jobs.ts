@@ -13,6 +13,10 @@ export interface Job {
   phase: string;
   tool?: "image" | "text";
   workflow?: string;
+  /** Strata profile that produced a text result. */
+  model?: string;
+  /** True when the default model escalated the job to the capable profile. */
+  escalated?: boolean;
   resultText?: string;
   resultImages?: Array<{ file: string; url: string }>;
   error?: string;
@@ -29,6 +33,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   phase TEXT NOT NULL DEFAULT '',
   tool TEXT,
   workflow TEXT,
+  model TEXT,
+  escalated INTEGER,
   result_text TEXT,
   result_images TEXT,
   error TEXT,
@@ -47,6 +53,14 @@ export class JobStore {
     this.db = new Database(path.join(dataDir, "orchestrator.db"));
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA);
+    // Migration for databases created before the model/escalated columns existed.
+    for (const column of ["model TEXT", "escalated INTEGER"]) {
+      try {
+        this.db.exec(`ALTER TABLE jobs ADD COLUMN ${column}`);
+      } catch {
+        // Column already present.
+      }
+    }
   }
 
   create(prompt: string): Job {
@@ -57,13 +71,13 @@ export class JobStore {
     return job;
   }
 
-  update(id: string, patch: Partial<Pick<Job, "state" | "phase" | "tool" | "workflow" | "resultText" | "resultImages" | "error" | "startedAt" | "finishedAt">>): void {
+  update(id: string, patch: Partial<Pick<Job, "state" | "phase" | "tool" | "workflow" | "model" | "escalated" | "resultText" | "resultImages" | "error" | "startedAt" | "finishedAt">>): void {
     const current = this.get(id);
     if (current === undefined) return;
     const merged = { ...current, ...patch };
     this.db
-      .prepare(`UPDATE jobs SET state = ?, phase = ?, tool = ?, workflow = ?, result_text = ?, result_images = ?, error = ?, started_at = ?, finished_at = ? WHERE id = ?`)
-      .run(merged.state, merged.phase, merged.tool ?? null, merged.workflow ?? null, merged.resultText ?? null, merged.resultImages === undefined ? null : JSON.stringify(merged.resultImages), merged.error ?? null, merged.startedAt ?? null, merged.finishedAt ?? null, id);
+      .prepare(`UPDATE jobs SET state = ?, phase = ?, tool = ?, workflow = ?, model = ?, escalated = ?, result_text = ?, result_images = ?, error = ?, started_at = ?, finished_at = ? WHERE id = ?`)
+      .run(merged.state, merged.phase, merged.tool ?? null, merged.workflow ?? null, merged.model ?? null, merged.escalated === undefined ? null : (merged.escalated ? 1 : 0), merged.resultText ?? null, merged.resultImages === undefined ? null : JSON.stringify(merged.resultImages), merged.error ?? null, merged.startedAt ?? null, merged.finishedAt ?? null, id);
   }
 
   get(id: string): Job | undefined {
@@ -96,6 +110,8 @@ export class JobStore {
       phase: String(row["phase"] ?? ""),
       ...(row["tool"] === "image" || row["tool"] === "text" ? { tool: row["tool"] } : {}),
       ...(typeof row["workflow"] === "string" ? { workflow: row["workflow"] } : {}),
+      ...(typeof row["model"] === "string" ? { model: row["model"] } : {}),
+      ...(row["escalated"] === 0 || row["escalated"] === 1 ? { escalated: row["escalated"] === 1 } : {}),
       ...(typeof row["result_text"] === "string" ? { resultText: row["result_text"] } : {}),
       ...(typeof images === "string" ? { resultImages: JSON.parse(images) as Job["resultImages"] } : {}),
       ...(typeof row["error"] === "string" ? { error: row["error"] } : {}),
