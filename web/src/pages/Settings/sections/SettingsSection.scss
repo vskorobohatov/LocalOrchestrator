@@ -1,0 +1,113 @@
+.lo-settings-section {
+  background: var(--lo-panel);
+  border: 1px solid var(--lo-border);
+  border-radius: var(--lo-radius-lg);
+  padding: var(--lo-space-5);
+  animation: lo-rise 260ms var(--lo-ease) both;
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lo-space-3);
+    margin-bottom: var(--lo-space-3);
+  }
+
+  &__title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+  }
+
+  &__badge {
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--lo-panel-2);
+    border: 1px solid var(--lo-border);
+    color: var(--lo-muted);
+    white-space: nowrap;
+
+    &--ok {
+      color: var(--lo-ok);
+      border-color: color-mix(in srgb, var(--lo-ok) 40%, transparent);
+      background: color-mix(in srgb, var(--lo-ok) 10%, transparent);
+    }
+  }
+
+  &__content {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lo-space-3);
+
+    > .lo-button {
+      align-self: flex-start;
+    }
+  }
+
+  &__hint {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--lo-muted);
+    line-height: 1.5;
+  }
+
+  &__row {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--lo-space-2);
+
+    .lo-field {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+  }
+
+  &__error {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--lo-err);
+  }
+
+  &__saved {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8125rem;
+    color: var(--lo-ok);
+  }
+
+  &__field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  &__label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--lo-muted);
+  }
+
+  &__select {
+    padding: 10px 12px;
+    background: var(--lo-panel-2);
+    border: 1px solid var(--lo-border);
+    border-radius: var(--lo-radius-sm);
+    color: var(--lo-text);
+    font: inherit;
+    font-size: 0.9375rem;
+    cursor: pointer;
+
+    &:focus {
+      outline: none;
+      border-color: var(--lo-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--lo-accent) 18%, transparent);
+    }
+  }
+}

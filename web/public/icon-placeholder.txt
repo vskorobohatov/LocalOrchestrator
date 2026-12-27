@@ -1,0 +1,5 @@
+Placeholder for PWA icons. 
+Replace icon-192.png and icon-512.png with actual app icons before production use.
+You can generate these from your logo using tools like:
+- https://realfavicongenerator.net/
+- https://www.pwabuilder.com/imageGenerator

@@ -1,0 +1,61 @@
+.lo-plugins {
+  padding: 2rem;
+  max-width: 900px;
+  margin: 0 auto;
+
+  &__title {
+    margin: 0 0 2rem;
+    font-size: 1.8rem;
+    color: var(--lo-text);
+  }
+
+  &__content {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 400px;
+  }
+
+  &__empty {
+    text-align: center;
+    padding: 3rem 2rem;
+    background: var(--lo-panel);
+    border: 1px solid var(--lo-border);
+    border-radius: var(--lo-radius);
+    max-width: 500px;
+  }
+
+  &__icon {
+    font-size: 4rem;
+    margin-bottom: 1rem;
+  }
+
+  &__empty-title {
+    margin: 0 0 1rem;
+    font-size: 1.3rem;
+    color: var(--lo-text);
+  }
+
+  &__empty-message {
+    margin: 0 0 1rem;
+    color: var(--lo-muted);
+    line-height: 1.6;
+  }
+
+  &__empty-hint {
+    margin: 0;
+    color: var(--lo-accent);
+    font-size: 0.9rem;
+    font-style: italic;
+  }
+}
+
+@media (max-width: 768px) {
+  .lo-plugins {
+    padding: 1rem;
+
+    &__empty {
+      padding: 2rem 1rem;
+    }
+  }
+}

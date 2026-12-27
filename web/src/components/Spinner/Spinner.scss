@@ -1,0 +1,16 @@
+.lo-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid color-mix(in srgb, var(--lo-accent) 25%, transparent);
+  border-top-color: var(--lo-accent);
+  border-radius: 50%;
+  animation: lo-spin 0.9s linear infinite;
+  margin-right: 6px;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+
+@keyframes lo-spin {
+  to { transform: rotate(360deg); }
+}

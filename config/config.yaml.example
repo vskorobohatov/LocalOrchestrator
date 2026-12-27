@@ -1,0 +1,51 @@
+# LocalOrchestrator configuration. Copy to config.yaml and adjust:
+#   cp config/config.yaml.example config/config.yaml
+# Secrets are referenced as ${NAME} and resolved from .env at startup.
+
+server:
+  # Loopback only - nginx + the cloudflare tunnel are the sole ingress, same as RemoteControl.
+  host: 127.0.0.1
+  port: 8094
+
+# Bearer token for the chat GUI and API clients (min 16 chars). Generate: openssl rand -hex 32
+auth_token: ${ORCH_AUTH_TOKEN}
+
+# RemoteControl dashboard - the control plane for starting/stopping strata and comfyui.
+rc:
+  url: http://127.0.0.1:8091
+  token: ${RC_API_TOKEN}
+  start_timeout_seconds: 900
+
+strata:
+  url: http://127.0.0.1:8092
+  api_key: ${STRATA_API_KEY}
+  service_id: strata-v2
+  model_field: model
+  # Qwen4 by default; switch to a lighter profile here (or per request) for faster orchestration.
+  default_model: qwen4-35b-a3b-ud-q8_k_xl-1m
+  request_timeout_seconds: 600
+
+comfyui:
+  url: http://127.0.0.1:8093
+  service_id: comfyui
+  free_after_job: true
+  # Release the whole card after this many quiet seconds (0 disables idle release).
+  idle_unload_seconds: 600
+
+vram:
+  # Empty auto-detects the DRM card with the largest VRAM (the XTX, not the iGPU).
+  card_path: ""
+  free_threshold_bytes: 2147483648
+  evict_timeout_seconds: 180
+  poll_interval_ms: 1000
+
+router:
+  # Use strata tool-calling for ambiguous prompts, but only when it is already loaded.
+  llm_routing_when_loaded: true
+
+# The arbiter may only ever address these service ids. steam-vd must never appear here.
+managed_services:
+  - strata-v2
+  - comfyui
+
+results_dir: data/results

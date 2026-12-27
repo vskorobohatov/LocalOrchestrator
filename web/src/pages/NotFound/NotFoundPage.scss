@@ -1,0 +1,45 @@
+.lo-notfound {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 2rem;
+
+  &__content {
+    text-align: center;
+    max-width: 500px;
+  }
+
+  &__icon {
+    font-size: 4rem;
+    margin-bottom: 1rem;
+  }
+
+  &__title {
+    margin: 0 0 1rem;
+    font-size: 2rem;
+    color: var(--lo-text);
+  }
+
+  &__message {
+    margin: 0 0 2rem;
+    color: var(--lo-muted);
+    line-height: 1.6;
+  }
+
+  &__button {
+    display: inline-block;
+    padding: 0.75rem 1.5rem;
+    background: var(--lo-accent);
+    border: 1px solid var(--lo-accent);
+    border-radius: var(--lo-radius);
+    color: white;
+    text-decoration: none;
+    transition: all 0.2s ease;
+
+    &:hover {
+      background: var(--lo-accent-2);
+      border-color: var(--lo-accent-2);
+    }
+  }
+}

@@ -1,0 +1,128 @@
+:root {
+  color-scheme: dark;
+
+  --lo-bg: #0d0f14;
+  --lo-panel: #14171f;
+  --lo-panel-2: #1c202b;
+  --lo-panel-3: #252a37;
+  --lo-border: #272d3b;
+  --lo-border-strong: #3b4356;
+  --lo-text: #eceef4;
+  --lo-muted: #8f95a8;
+  --lo-faint: #5d6478;
+  --lo-accent: #f2b63c;
+  --lo-accent-strong: #ffcb61;
+  --lo-accent-ink: #241a04;
+  --lo-ok: #4cc38a;
+  --lo-warn: #e5b95c;
+  --lo-err: #ef6f5c;
+
+  --lo-font-display: "Sora", "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+  --lo-font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --lo-font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
+
+  --lo-space-1: 4px;
+  --lo-space-2: 8px;
+  --lo-space-3: 12px;
+  --lo-space-4: 16px;
+  --lo-space-5: 24px;
+  --lo-space-6: 32px;
+  --lo-space-7: 48px;
+
+  --lo-radius-sm: 8px;
+  --lo-radius: 12px;
+  --lo-radius-lg: 18px;
+
+  --lo-topbar-h: 56px;
+  --lo-sidebar-w: 288px;
+
+  --lo-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --lo-shadow-2: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --lo-ring: 0 0 0 2px var(--lo-bg), 0 0 0 4px color-mix(in srgb, var(--lo-accent) 60%, transparent);
+
+  --lo-dur: 160ms;
+  --lo-ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  color: var(--lo-text);
+  font: 15px/1.5 var(--lo-font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background:
+    radial-gradient(1100px 520px at 88% -10%, color-mix(in srgb, var(--lo-accent) 6%, transparent), transparent 62%),
+    radial-gradient(900px 560px at -12% 112%, rgba(96, 128, 255, 0.05), transparent 60%),
+    var(--lo-bg);
+  background-attachment: fixed;
+}
+
+#root {
+  height: 100%;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--lo-font-display);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--lo-accent) 35%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--lo-border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--lo-border-strong);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@keyframes lo-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes lo-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

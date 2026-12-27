@@ -1,0 +1,26 @@
+.lo-settings {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+
+  &__body {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--lo-space-6) var(--lo-space-5);
+  }
+
+  &__sections {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lo-space-5);
+    max-width: 720px;
+    margin: 0 auto;
+  }
+}
+
+@media (max-width: 768px) {
+  .lo-settings__body {
+    padding: var(--lo-space-4) var(--lo-space-3);
+  }
+}

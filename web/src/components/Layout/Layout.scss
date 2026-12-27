@@ -1,0 +1,13 @@
+.lo-layout {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+
+  &__main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+}

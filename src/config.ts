@@ -1,0 +1,133 @@
+import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+
+export class ConfigError extends Error {}
+
+/** Minimal .env reader: KEY=VALUE lines, # comments, optional surrounding quotes.
+ *  Values here WIN over anything inherited: the orchestrator is started by RemoteControl,
+ *  whose scopes inherit RC's whole process environment (including stale secrets like an
+ *  old STRATA_API_KEY from RC's own .env). The project .env is the source of truth. */
+export function loadDotEnv(filePath: string): void {
+  if (!existsSync(filePath)) return;
+  for (const line of readFileSync(filePath, "utf8").split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let value = trimmed.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    process.env[key] = value;
+  }
+}
+
+export function expandEnvRefs(value: string, source: string): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => {
+    const resolved = process.env[name];
+    if (resolved === undefined || resolved.length === 0) {
+      throw new ConfigError(`${source}: environment variable ${name} is not set`);
+    }
+    return resolved;
+  });
+}
+
+const serverSchema = z.object({
+  host: z.string().min(1).default("127.0.0.1"),
+  port: z.number().int().min(1).max(65535).default(8094),
+});
+
+const rcSchema = z.object({
+  url: z.string().min(1).default("http://127.0.0.1:8091"),
+  token: z.string().min(1),
+  /** How long to wait for RC's start endpoint to report a service ready. */
+  start_timeout_seconds: z.number().int().min(10).max(3600).default(900),
+});
+
+const strataSchema = z.object({
+  url: z.string().min(1).default("http://127.0.0.1:8092"),
+  api_key: z.string().min(1),
+  /** RC service id that runs strata; the only LLM service the arbiter may control. */
+  service_id: z.string().min(1).default("strata-v2"),
+  /** Field key of the model selector on the RC card, and the profile values it accepts. */
+  model_field: z.string().min(1).default("model"),
+  default_model: z.string().min(1),
+  request_timeout_seconds: z.number().int().min(10).max(3600).default(600),
+});
+
+const comfyuiSchema = z.object({
+  url: z.string().min(1).default("http://127.0.0.1:8093"),
+  service_id: z.string().min(1).default("comfyui"),
+  /** Unload ComfyUI's models right after a job instead of waiting for the idle timer. */
+  free_after_job: z.boolean().default(true),
+  idle_unload_seconds: z.number().int().min(0).max(86400).default(600),
+});
+
+const vramSchema = z.object({
+  /** DRM card whose mem_info_vram_used the arbiter polls; empty auto-detects the largest. */
+  card_path: z.string().default(""),
+  /** Bytes of VRAM considered "free enough" to start the next tenant. */
+  free_threshold_bytes: z.number().int().min(0).default(2 * 1024 * 1024 * 1024),
+  evict_timeout_seconds: z.number().int().min(10).max(600).default(180),
+  poll_interval_ms: z.number().int().min(250).max(10000).default(1000),
+});
+
+const routerSchema = z.object({
+  /** Use strata tool-calling for ambiguous prompts when it is already loaded. */
+  llm_routing_when_loaded: z.boolean().default(true),
+});
+
+export const configSchema = z.object({
+  server: serverSchema.prefault({}),
+  auth_token: z.string().min(16, "auth_token must be at least 16 characters"),
+  rc: rcSchema,
+  strata: strataSchema,
+  comfyui: comfyuiSchema.prefault({}),
+  vram: vramSchema.prefault({}),
+  router: routerSchema.prefault({}),
+  /** Service ids the arbiter may start and stop. steam-vd must never appear here. */
+  managed_services: z.array(z.string().min(1)).min(1).prefault(["strata-v2", "comfyui"]),
+  results_dir: z.string().min(1).prefault("data/results"),
+});
+
+export type OrchestratorConfig = z.infer<typeof configSchema>;
+
+export function loadConfig(rootDir: string): OrchestratorConfig {
+  const filePath = path.join(rootDir, "config", "config.yaml");
+  if (!existsSync(filePath)) {
+    throw new ConfigError(`config file not found: ${filePath} (copy config/config.yaml.example)`);
+  }
+  let raw: unknown;
+  try {
+    raw = parseYaml(readFileSync(filePath, "utf8"));
+  } catch (error) {
+    throw new ConfigError(`failed to parse ${filePath}: ${String(error)}`);
+  }
+  const parsed = configSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ConfigError(`${filePath}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+  }
+  const config = parsed.data;
+  // Secrets may be written as ${NAME} in the YAML; resolve them against the environment.
+  // The strata key normally arrives injected by RemoteControl at scope start (the card's
+  // api_key secret field -> STRATA_API_KEY), so a missing value here means the keystore
+  // entry was never set or was cleared - fail fast with a clear message instead of
+  // letting every job die with a mysterious 401 later.
+  try {
+    config.auth_token = expandEnvRefs(config.auth_token, "config.yaml auth_token");
+    config.rc.token = expandEnvRefs(config.rc.token, "config.yaml rc.token");
+    config.strata.api_key = expandEnvRefs(config.strata.api_key, "config.yaml strata.api_key");
+  } catch (error) {
+    if (error instanceof ConfigError && error.message.includes("strata.api_key")) {
+      throw new ConfigError(
+        `${error.message}. Set it in RemoteControl: orchestrator card -> "Strata API key" field ` +
+          `(stored in the RC keystore, injected as STRATA_API_KEY at start), then restart this service.`,
+      );
+    }
+    throw error;
+  }
+  return config;
+}

@@ -1,0 +1,46 @@
+.lo-field {
+  display: grid;
+  gap: var(--lo-space-2);
+
+  &__label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--lo-muted);
+  }
+
+  &__input {
+    background: var(--lo-panel-2);
+    border: 1px solid var(--lo-border);
+    color: var(--lo-text);
+    border-radius: var(--lo-radius-sm);
+    padding: var(--lo-space-3);
+    font: inherit;
+    font-size: 0.9375rem;
+    width: 100%;
+    transition:
+      border-color var(--lo-dur) var(--lo-ease),
+      box-shadow var(--lo-dur) var(--lo-ease);
+
+    &::placeholder {
+      color: var(--lo-faint);
+    }
+
+    &:hover:not(:focus) {
+      border-color: var(--lo-border-strong);
+    }
+
+    &:focus {
+      outline: none;
+      border-color: var(--lo-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--lo-accent) 18%, transparent);
+    }
+
+    &--area {
+      resize: none;
+      max-height: 200px;
+      line-height: 1.5;
+    }
+  }
+}
