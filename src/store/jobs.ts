@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import type { Attachment } from "./conversations.js";
 
 export type JobState = "queued" | "routing" | "acquiring" | "running" | "done" | "failed" | "cancelled";
 
@@ -20,9 +21,25 @@ export interface Job {
   resultText?: string;
   resultImages?: Array<{ file: string; url: string }>;
   error?: string;
+  /** User id of the submitter; absent for legacy admin/API jobs. */
+  ownerId?: string;
+  /** Conversation this job answers, when submitted from the GUI chat. */
+  conversationId?: string;
+  /** The user message this job answers - excluded from its own history context. */
+  userMessageId?: string;
+  /** Image attachments resolved at submit time. */
+  attachments?: Attachment[];
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
+}
+
+export interface CreateJobInput {
+  prompt: string;
+  ownerId?: string;
+  conversationId?: string;
+  userMessageId?: string;
+  attachments?: Attachment[];
 }
 
 const SCHEMA = `
@@ -53,8 +70,8 @@ export class JobStore {
     this.db = new Database(path.join(dataDir, "orchestrator.db"));
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA);
-    // Migration for databases created before the model/escalated columns existed.
-    for (const column of ["model TEXT", "escalated INTEGER"]) {
+    // Migrations for databases created before these columns existed.
+    for (const column of ["model TEXT", "escalated INTEGER", "owner_id TEXT", "conversation_id TEXT", "user_message_id TEXT", "attachments TEXT"]) {
       try {
         this.db.exec(`ALTER TABLE jobs ADD COLUMN ${column}`);
       } catch {
@@ -63,11 +80,34 @@ export class JobStore {
     }
   }
 
-  create(prompt: string): Job {
-    const job: Job = { id: randomUUID(), prompt, state: "queued", phase: "queued", createdAt: Date.now() };
+  create(input: CreateJobInput | string): Job {
+    const normalized: CreateJobInput = typeof input === "string" ? { prompt: input } : input;
+    const job: Job = {
+      id: randomUUID(),
+      prompt: normalized.prompt,
+      state: "queued",
+      phase: "queued",
+      ...(normalized.ownerId === undefined ? {} : { ownerId: normalized.ownerId }),
+      ...(normalized.conversationId === undefined ? {} : { conversationId: normalized.conversationId }),
+      ...(normalized.userMessageId === undefined ? {} : { userMessageId: normalized.userMessageId }),
+      ...(normalized.attachments === undefined || normalized.attachments.length === 0 ? {} : { attachments: normalized.attachments }),
+      createdAt: Date.now(),
+    };
     this.db
-      .prepare("INSERT INTO jobs (id, prompt, state, phase, created_at) VALUES (?, ?, ?, ?, ?)")
-      .run(job.id, job.prompt, job.state, job.phase, job.createdAt);
+      .prepare(
+        "INSERT INTO jobs (id, prompt, state, phase, owner_id, conversation_id, user_message_id, attachments, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        job.id,
+        job.prompt,
+        job.state,
+        job.phase,
+        job.ownerId ?? null,
+        job.conversationId ?? null,
+        job.userMessageId ?? null,
+        job.attachments === undefined ? null : JSON.stringify(job.attachments),
+        job.createdAt,
+      );
     return job;
   }
 
@@ -103,6 +143,15 @@ export class JobStore {
 
   private toJob(row: Record<string, unknown>): Job {
     const images = row["result_images"];
+    let attachments: Attachment[] | undefined;
+    if (typeof row["attachments"] === "string") {
+      try {
+        const parsed = JSON.parse(row["attachments"]) as Attachment[];
+        if (Array.isArray(parsed) && parsed.length > 0) attachments = parsed;
+      } catch {
+        attachments = undefined;
+      }
+    }
     return {
       id: String(row["id"]),
       prompt: String(row["prompt"]),
@@ -115,6 +164,10 @@ export class JobStore {
       ...(typeof row["result_text"] === "string" ? { resultText: row["result_text"] } : {}),
       ...(typeof images === "string" ? { resultImages: JSON.parse(images) as Job["resultImages"] } : {}),
       ...(typeof row["error"] === "string" ? { error: row["error"] } : {}),
+      ...(typeof row["owner_id"] === "string" ? { ownerId: row["owner_id"] } : {}),
+      ...(typeof row["conversation_id"] === "string" ? { conversationId: row["conversation_id"] } : {}),
+      ...(typeof row["user_message_id"] === "string" ? { userMessageId: row["user_message_id"] } : {}),
+      ...(attachments === undefined ? {} : { attachments }),
       createdAt: Number(row["created_at"]),
       ...(row["started_at"] !== null && row["started_at"] !== undefined ? { startedAt: Number(row["started_at"]) } : {}),
       ...(row["finished_at"] !== null && row["finished_at"] !== undefined ? { finishedAt: Number(row["finished_at"]) } : {}),

@@ -57,6 +57,8 @@ const strataSchema = z.object({
   default_model: z.string().min(1),
   /** Capable fallback profile: text jobs re-run here when the default model escalates. */
   escalation_model: z.string().min(1),
+  /** The default model accepts image attachments (vision). Inkling profiles do; set false for text-only models. */
+  default_model_vision: z.boolean().default(true),
   request_timeout_seconds: z.number().int().min(10).max(3600).default(600),
 });
 
@@ -78,8 +80,20 @@ const vramSchema = z.object({
 });
 
 const routerSchema = z.object({
-  /** Use strata tool-calling for ambiguous prompts when it is already loaded. */
-  llm_routing_when_loaded: z.boolean().default(true),
+  /** Directory of markdown instruction files describing every service to the model. */
+  instructions_dir: z.string().min(1).default("instructions"),
+});
+
+const contextSchema = z.object({
+  /** How many past conversation messages are sent to the model with each job. */
+  max_history_messages: z.number().int().min(0).max(200).default(20),
+});
+
+const uploadsSchema = z.object({
+  /** Per-file size cap for image attachments. */
+  max_bytes: z.number().int().min(1024).max(50 * 1024 * 1024).default(10 * 1024 * 1024),
+  /** Attachments per message. */
+  max_attachments: z.number().int().min(1).max(16).default(4),
 });
 
 const authSchema = z.object({
@@ -99,6 +113,8 @@ export const configSchema = z.object({
   comfyui: comfyuiSchema.prefault({}),
   vram: vramSchema.prefault({}),
   router: routerSchema.prefault({}),
+  context: contextSchema.prefault({}),
+  uploads: uploadsSchema.prefault({}),
   auth: authSchema.prefault({}),
   /** Service ids the arbiter may start and stop. steam-vd must never appear here. */
   managed_services: z.array(z.string().min(1)).min(1).prefault(["strata-v2", "comfyui"]),

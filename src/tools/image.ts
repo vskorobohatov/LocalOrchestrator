@@ -6,10 +6,16 @@ import type { OrchestratorConfig } from "../config.js";
 export interface WorkflowTemplate {
   name: string;
   description: string;
+  /** Markdown file (in the instructions dir) documenting this workflow for the model. */
+  instructionFile?: string;
   /** ComfyUI API-format graph, used verbatim when no prompt slots are declared. */
   graph: Record<string, unknown>;
   /** Where the image prompt is injected: node id + field path inside that node. */
   promptSlots: Array<{ node: string; fields: string[] }>;
+  /** True when the workflow can take user-attached images (image2image editing). */
+  acceptsInputImages: boolean;
+  /** Where uploaded image names are injected: node id + field path (LoadImage node). */
+  imageSlots: Array<{ node: string; fields: string[] }>;
 }
 
 export interface ImageResult {
@@ -30,21 +36,38 @@ export function loadWorkflows(workflowsDir: string): WorkflowTemplate[] {
       continue; // Skip malformed templates rather than refusing to start.
     }
     let description = `Generate an image with the ${name} workflow.`;
+    let instructionFile: string | undefined;
     let promptSlots: WorkflowTemplate["promptSlots"] = [];
+    let acceptsInputImages = false;
+    let imageSlots: WorkflowTemplate["imageSlots"] = [];
     const metaPath = path.join(workflowsDir, `${name}.yaml`);
     if (existsSync(metaPath)) {
       try {
         const meta = parseYaml(readFileSync(metaPath, "utf8")) as {
           description?: string;
+          instructions?: string;
           prompt_slots?: Array<{ node: string; fields: string[] }>;
+          accepts_input_images?: boolean;
+          image_slots?: Array<{ node: string; fields: string[] }>;
         };
         if (typeof meta.description === "string") description = meta.description;
+        if (typeof meta.instructions === "string" && meta.instructions.trim().length > 0) instructionFile = meta.instructions.trim();
         if (Array.isArray(meta.prompt_slots)) promptSlots = meta.prompt_slots;
+        acceptsInputImages = meta.accepts_input_images === true;
+        if (Array.isArray(meta.image_slots)) imageSlots = meta.image_slots;
       } catch {
         // Meta is optional; the graph alone still works with no injection.
       }
     }
-    templates.push({ name, description, graph, promptSlots });
+    templates.push({
+      name,
+      description,
+      ...(instructionFile === undefined ? {} : { instructionFile }),
+      graph,
+      promptSlots,
+      acceptsInputImages,
+      imageSlots,
+    });
   }
   return templates;
 }
@@ -60,14 +83,46 @@ function setByPath(target: Record<string, unknown>, fields: string[], value: unk
   if (last !== undefined) cursor[last] = value;
 }
 
-/** Inject the prompt into every declared slot of a deep copy of the API-format graph. */
-export function injectPrompt(template: WorkflowTemplate, prompt: string): Record<string, unknown> {
+/**
+ * Inject the prompt into every declared slot, and (for image2image workflows) the
+ * uploaded image names into the LoadImage slots, of a deep copy of the API-format graph.
+ */
+export function injectPrompt(template: WorkflowTemplate, prompt: string, imageRefs?: string[]): Record<string, unknown> {
   const graph = structuredClone(template.graph);
   for (const slot of template.promptSlots) {
     const node = graph[slot.node] as Record<string, unknown> | undefined;
     if (node !== undefined) setByPath(node, slot.fields, prompt);
   }
+  if (imageRefs !== undefined && template.imageSlots.length > 0) {
+    imageRefs.forEach((ref, index) => {
+      // More attachments than declared slots: every extra image lands in the first slot.
+      const slot = template.imageSlots[index] ?? template.imageSlots[0];
+      if (slot === undefined) return;
+      const node = graph[slot.node] as Record<string, unknown> | undefined;
+      if (node !== undefined) setByPath(node, slot.fields, ref);
+    });
+  }
   return graph;
+}
+
+/** Push an attachment into ComfyUI's input directory; returns the name the graph references. */
+export async function uploadImageToComfyUI(config: OrchestratorConfig, filename: string, data: Buffer, mime: string): Promise<string> {
+  const form = new FormData();
+  form.append("image", new Blob([new Uint8Array(data)], { type: mime }), filename);
+  form.append("type", "input");
+  form.append("overwrite", "true");
+  const response = await fetch(`${config.comfyui.url}/upload/image`, {
+    method: "POST",
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new Error(`ComfyUI rejected the image upload (${response.status}): ${body.slice(0, 200)}`);
+  }
+  const result = (await response.json()) as { name?: string; subfolder?: string };
+  if (typeof result.name !== "string" || result.name.length === 0) throw new Error("ComfyUI upload response did not include a name");
+  return typeof result.subfolder === "string" && result.subfolder.length > 0 ? `${result.subfolder}/${result.name}` : result.name;
 }
 
 export function workflowNames(templates: WorkflowTemplate[]): string[] {
@@ -84,6 +139,13 @@ interface ComfyHistoryEntry {
   outputs?: Record<string, { images?: Array<{ filename?: string; subfolder?: string; type?: string }> }>;
 }
 
+export interface ImageJobOptions {
+  /** User attachments (image2image): uploaded to ComfyUI and injected into the image slots. */
+  inputImages?: Array<{ name: string; data: Buffer; mime: string }>;
+  /** Aborts the wait loop when the job is cancelled. */
+  signal?: AbortSignal;
+}
+
 /**
  * Queue a workflow on ComfyUI, wait for it through /history, then download the output
  * images into the orchestrator's results directory so the GUI can serve them.
@@ -94,8 +156,18 @@ export async function runImageJob(
   prompt: string,
   jobId: string,
   rootDir: string,
+  options: ImageJobOptions = {},
 ): Promise<ImageResult> {
-  const graph = injectPrompt(template, prompt);
+  // image2image: push attachments into ComfyUI's input dir first, then reference them
+  // from the LoadImage slots. Workflows that do not accept input images ignore them.
+  let imageRefs: string[] | undefined;
+  if (options.inputImages !== undefined && options.inputImages.length > 0 && template.acceptsInputImages) {
+    imageRefs = [];
+    for (const image of options.inputImages) {
+      imageRefs.push(await uploadImageToComfyUI(config, image.name, image.data, image.mime));
+    }
+  }
+  const graph = injectPrompt(template, prompt, imageRefs);
 
   const queueResponse = await fetch(`${config.comfyui.url}/prompt`, {
     method: "POST",
@@ -115,6 +187,7 @@ export async function runImageJob(
   const deadline = Date.now() + config.strata.request_timeout_seconds * 1000;
   let entry: ComfyHistoryEntry | undefined;
   for (;;) {
+    if (options.signal?.aborted === true) throw new Error("image job aborted");
     const historyResponse = await fetch(`${config.comfyui.url}/history/${encodeURIComponent(promptId)}`, {
       signal: AbortSignal.timeout(10_000),
     });

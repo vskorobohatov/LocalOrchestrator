@@ -27,6 +27,9 @@ strata:
   # More capable fallback: text jobs are re-run on this profile when the decision model
   # asks for escalation via tool-calling.
   escalation_model: qwen4-35b-a3b-ud-q8_k_xl-1m
+  # The default model accepts image attachments (vision); Inkling profiles do. Set false
+  # for text-only models - the GUI then hides the attach button.
+  default_model_vision: true
   request_timeout_seconds: 600
 
 comfyui:
@@ -44,8 +47,23 @@ vram:
   poll_interval_ms: 1000
 
 router:
-  # Use strata tool-calling for ambiguous prompts, but only when it is already loaded.
-  llm_routing_when_loaded: true
+  # Directory of markdown instruction files - one per service - that tell the model
+  # what it can do. The model picks a service by meaning (any user language),
+  # replacing the old keyword rules.
+  instructions_dir: instructions
+
+# What the model receives with every job.
+context:
+  # Past conversation messages included as history. Attachments of the last two
+  # user turns are re-sent as vision input; older ones stay GUI-visible only.
+  max_history_messages: 20
+
+# Image attachment limits (png/jpeg/webp/gif only).
+uploads:
+  # Per-file size cap in bytes (default 10 MiB).
+  max_bytes: 10485760
+  # Attachments per message.
+  max_attachments: 4
 
 # User accounts - step 2 of access. The orchestrator token unlocks the app; accounts
 # identify who is using it (per-user conversations, private attachments). Passwords are

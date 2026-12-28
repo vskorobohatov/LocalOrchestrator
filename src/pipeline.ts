@@ -1,15 +1,30 @@
 import path from "node:path";
 import type { OrchestratorConfig } from "./config.js";
-import type { JobStore } from "./store/jobs.js";
+import type { Job, JobStore } from "./store/jobs.js";
+import type { Attachment, ConversationStore, MessageState } from "./store/conversations.js";
 import type { VramArbiter } from "./vram/arbiter.js";
-import { route, type RoutingDecision } from "./router/index.js";
-import { runTextJob, strataIsLoaded } from "./tools/llm.js";
-import { loadWorkflows, findWorkflow, runImageJob, workflowNames, type WorkflowTemplate } from "./tools/image.js";
+import type { JobEventBus } from "./events.js";
+import type { InstructionSet } from "./instructions.js";
+import { buildSystemPrompt, buildTools, workflowForToolName } from "./router/index.js";
+import { runChatCompletion, type ChatMessage, type ChatResult, type ContentPart } from "./tools/llm.js";
+import { loadWorkflows, runImageJob, workflowNames, type WorkflowTemplate } from "./tools/image.js";
+
+export interface JobInput {
+  prompt: string;
+  ownerId?: string;
+  conversationId?: string;
+  userMessageId?: string;
+  attachments?: Attachment[];
+}
+
+type JobPatch = Partial<Pick<Job, "state" | "phase" | "tool" | "workflow" | "model" | "escalated" | "resultText" | "resultImages" | "error" | "startedAt" | "finishedAt">>;
 
 /**
- * The job pipeline: route -> acquire VRAM -> run tool -> collect result.
- * One job runs at a time (the arbiter serializes acquisitions and the GPU is one device),
- * but jobs are accepted immediately and queue up so the GUI can show position.
+ * The job pipeline, single-pass: one strata chat completion carries the conversation
+ * context, the instruction-file system prompt and the tool definitions - the model
+ * either answers with streamed text, calls an image workflow tool (the card is then
+ * switched to ComfyUI), or escalates to the capable profile exactly once.
+ * One job runs at a time (the GPU is one device); jobs queue so the GUI can show position.
  */
 export class JobPipeline {
   private readonly workflows: WorkflowTemplate[];
@@ -22,6 +37,9 @@ export class JobPipeline {
     private readonly store: JobStore,
     private readonly arbiter: VramArbiter,
     private readonly rootDir: string,
+    private readonly conversations: ConversationStore,
+    private readonly bus: JobEventBus,
+    private readonly instructions: InstructionSet,
   ) {
     this.workflows = loadWorkflows(path.join(rootDir, "workflows"));
   }
@@ -39,8 +57,8 @@ export class JobPipeline {
   }
 
   /** Accept a job and kick the pump; returns immediately with the queued job. */
-  submit(prompt: string): { id: string } {
-    const job = this.store.create(prompt);
+  submit(input: JobInput): { id: string } {
+    const job = this.store.create(input);
     this.queue.push(job.id);
     void this.pump();
     return { id: job.id };
@@ -53,11 +71,13 @@ export class JobPipeline {
       const index = this.queue.indexOf(id);
       if (index >= 0) this.queue.splice(index, 1);
       this.store.update(id, { state: "cancelled", phase: "cancelled", finishedAt: Date.now() });
+      this.bus.publish(id, { type: "cancelled" });
+      this.settleMessage(job, { state: "cancelled" });
       return true;
     }
     if (this.active === id && ["routing", "acquiring", "running"].includes(job.state)) {
-      // The running step checks the store between phases; marking it cancelled here
-      // makes it stop at the next checkpoint. ComfyUI-side interrupt is phase 4.
+      // The running step watches the store: its abort controller tears down the
+      // in-flight strata stream (or the ComfyUI wait loop) within half a second.
       this.store.update(id, { state: "cancelled", phase: "cancel requested", finishedAt: Date.now() });
       return true;
     }
@@ -78,7 +98,15 @@ export class JobPipeline {
         try {
           await this.execute(id);
         } catch (error) {
-          this.store.update(id, { state: "failed", phase: "failed", error: error instanceof Error ? error.message : String(error), finishedAt: Date.now() });
+          // Cancelled jobs are announced by execute()'s finally block - only real
+          // failures are handled here.
+          if (!this.isCancelled(id)) {
+            const message = error instanceof Error ? error.message : String(error);
+            this.store.update(id, { state: "failed", phase: "failed", error: message, finishedAt: Date.now() });
+            this.bus.publish(id, { type: "error", message });
+            const failedJob = this.store.get(id);
+            if (failedJob !== undefined) this.settleMessage(failedJob, { state: "failed", error: message });
+          }
         } finally {
           this.active = null;
         }
@@ -91,49 +119,229 @@ export class JobPipeline {
   private async execute(id: string): Promise<void> {
     const job = this.store.get(id);
     if (job === undefined || job.state === "cancelled") return;
-    this.store.update(id, { state: "routing", phase: "understanding the request", startedAt: Date.now() });
 
-    const loaded = await strataIsLoaded(this.config);
-    const decision: RoutingDecision = await route(job.prompt, {
-      config: this.config,
-      strataLoaded: loaded,
-      workflows: this.workflowList,
-    });
-    if (this.isCancelled(id)) return;
-    this.store.update(id, { tool: decision.tool, workflow: decision.workflow, phase: `routing: ${decision.reason}` });
+    // One controller for the whole job: the watcher aborts any in-flight strata
+    // stream or ComfyUI wait loop within 500ms of a cancel request.
+    const abort = new AbortController();
+    const cancelWatcher = setInterval(() => {
+      if (this.isCancelled(id)) abort.abort();
+    }, 500);
 
-    this.store.update(id, { state: "acquiring", phase: decision.tool === "image" ? "preparing ComfyUI (may take minutes on first start)" : "preparing the language model (may take minutes on first start)" });
-    await this.arbiter.runExclusive(async () => {
-      if (this.isCancelled(id)) return;
-      await this.arbiter.acquire(
-        decision.tool === "image" ? "comfyui" : "strata",
-        decision.tool === "image" ? undefined : this.config.strata.default_model,
-      );
-      if (this.isCancelled(id)) return;
+    /** Store update + snapshot to stream subscribers, in one step. */
+    const mark = (patch: JobPatch): void => {
+      this.store.update(id, patch);
+      const current = this.store.get(id);
+      if (current !== undefined) this.bus.publish(id, { type: "state", job: current });
+    };
 
-      this.store.update(id, { state: "running", phase: decision.tool === "image" ? "generating the image" : "thinking" });
-      if (decision.tool === "image") {
-        const template = findWorkflow(this.workflows, decision.workflow);
-        if (template === null) {
-          throw new Error(`no image workflow is registered${this.workflowList.length === 0 ? " - drop an API-format JSON into workflows/ and restart" : ""}`);
-        }
-        const result = await runImageJob(this.config, template, decision.prompt, id, this.rootDir);
-        if (this.config.comfyui.free_after_job) await this.arbiter.freeComfyModels();
-        this.store.update(id, { state: "done", phase: "done", resultImages: result.images, finishedAt: Date.now() });
-      } else {
-        // First pass on the default (decision) model, with the escalate tool offered.
-        let result = await runTextJob(this.config, decision.prompt, { allowEscalation: true });
-        if (result.escalated === true) {
+    try {
+      await this.arbiter.runExclusive(async () => {
+        if (this.isCancelled(id)) return;
+        mark({ state: "acquiring", phase: "preparing the language model (may take minutes on first start)", startedAt: Date.now() });
+        await this.arbiter.acquire("strata", this.config.strata.default_model);
+        if (this.isCancelled(id)) return;
+
+        const messages = await this.buildMessages(job);
+        mark({ state: "routing", phase: "understanding the request" });
+
+        let escalated = false;
+        let result = await this.runChat(id, messages, { allowEscalation: true, abort });
+
+        if (result.toolCall !== undefined && result.toolCall.name === "escalate") {
           // Exactly one escalation per job: swap the card to the capable profile and re-run.
-          this.store.update(id, { phase: `escalating to ${this.config.strata.escalation_model}: ${result.escalateReason ?? "no reason given"}` });
+          // Text streamed before the escalate call came from the weaker model - drop it.
+          this.bus.publish(id, { type: "reset" });
+          const rawReason = result.toolCall.arguments.reason;
+          const reason = typeof rawReason === "string" && rawReason.trim().length > 0 ? rawReason : "no reason given";
+          mark({ phase: `escalating to ${this.config.strata.escalation_model}: ${reason}` });
           await this.arbiter.acquire("strata", this.config.strata.escalation_model);
           if (this.isCancelled(id)) return;
-          this.store.update(id, { phase: "thinking on the escalated model" });
-          result = await runTextJob(this.config, decision.prompt, { allowEscalation: false });
+          mark({ phase: "thinking on the escalated model" });
+          escalated = true;
+          result = await this.runChat(id, messages, { allowEscalation: false, abort });
         }
-        this.store.update(id, { state: "done", phase: "done", model: result.model, escalated: result.escalated === true, resultText: result.text ?? "", finishedAt: Date.now() });
+
+        const finishText = (answer: ChatResult): void => {
+          // A cancel landing in the watcher's polling window must not be overwritten
+          // by a completion that raced ahead of the abort.
+          if (this.isCancelled(id)) return;
+          mark({ state: "done", phase: "done", tool: "text", model: answer.model, escalated, resultText: answer.text, finishedAt: Date.now() });
+          const final = this.store.get(id);
+          if (final !== undefined) this.bus.publish(id, { type: "done", job: final });
+          this.settleMessage(job, { text: answer.text, state: "done" });
+        };
+
+        if (result.toolCall === undefined) {
+          finishText(result);
+          return;
+        }
+
+        const workflow = workflowForToolName(this.workflows, result.toolCall.name);
+        if (workflow === null) {
+          // A hallucinated tool name: keep whatever text the model produced, else fail loudly.
+          if (result.text.trim().length > 0) {
+            finishText(result);
+            return;
+          }
+          throw new Error(`the model requested an unknown tool "${result.toolCall.name}"`);
+        }
+
+        // The prompt the model wrote for the tool wins; the raw user text is the fallback.
+        const argPrompt = result.toolCall.arguments.prompt;
+        const imagePrompt = typeof argPrompt === "string" && argPrompt.trim().length > 0 ? argPrompt : job.prompt;
+        const useAttachments =
+          result.toolCall.arguments.use_attachments === true && workflow.acceptsInputImages && (job.attachments?.length ?? 0) > 0;
+
+        mark({ state: "acquiring", tool: "image", workflow: workflow.name, phase: "preparing ComfyUI (may take minutes on first start)" });
+        // The card is exclusive: acquiring ComfyUI evicts strata.
+        await this.arbiter.acquire("comfyui");
+        if (this.isCancelled(id)) return;
+        mark({ state: "running", phase: "generating the image" });
+
+        const inputImages = useAttachments ? this.readAttachmentImages(job.attachments ?? []) : [];
+        const imageResult = await runImageJob(this.config, workflow, imagePrompt, id, this.rootDir, {
+          ...(inputImages.length > 0 ? { inputImages } : {}),
+          signal: abort.signal,
+        });
+        if (this.config.comfyui.free_after_job) await this.arbiter.freeComfyModels();
+        if (this.isCancelled(id)) return;
+        mark({ state: "done", phase: "done", resultImages: imageResult.images, finishedAt: Date.now() });
+        const final = this.store.get(id);
+        if (final !== undefined) this.bus.publish(id, { type: "done", job: final });
+        // Any text the model streamed before calling the tool is kept as a preamble.
+        this.settleMessage(job, { text: result.text, images: imageResult.images, state: "done" });
+      });
+    } finally {
+      clearInterval(cancelWatcher);
+      // Cancelled jobs are announced exactly once, here - whether they unwound
+      // through an abort or returned early at a checkpoint.
+      if (this.isCancelled(id)) {
+        this.bus.publish(id, { type: "cancelled" });
+        this.settleMessage(job, { state: "cancelled" });
       }
+    }
+  }
+
+  // ---- context building -------------------------------------------------------------
+
+  private async runChat(
+    id: string,
+    messages: ChatMessage[],
+    options: { allowEscalation: boolean; abort: AbortController },
+  ): Promise<ChatResult> {
+    return runChatCompletion(this.config, {
+      messages,
+      tools: buildTools(this.workflows, options.allowEscalation),
+      signal: options.abort.signal,
+      onDelta: (chunk) => this.bus.publish(id, { type: "delta", text: chunk }),
     });
+  }
+
+  /** Write the final state into the conversation's assistant message (no-op for standalone jobs). */
+  private settleMessage(
+    job: Job,
+    patch: { text?: string; images?: Array<{ file: string; url: string }>; state: MessageState; error?: string },
+  ): void {
+    if (job.conversationId === undefined) return;
+    const assistant = this.conversations
+      .listMessages(job.conversationId)
+      .find((message) => message.role === "assistant" && message.jobId === job.id);
+    if (assistant === undefined) return;
+    this.conversations.updateMessage(assistant.id, patch);
+  }
+
+  /**
+   * The full model context: instruction-driven system prompt, then the conversation
+   * history (text for every retained message; attachments only for the last two user
+   * turns, because re-sending every historical image would explode the context), then
+   * the current message with its attachments as vision parts.
+   */
+  private async buildMessages(job: Job): Promise<ChatMessage[]> {
+    const messages: ChatMessage[] = [{ role: "system", content: buildSystemPrompt(this.instructions, this.workflows) }];
+    const vision = this.config.strata.default_model_vision;
+
+    if (job.conversationId !== undefined) {
+      const history = this.conversations
+        .listMessages(job.conversationId)
+        .filter((message) => message.state === "done" && message.id !== job.userMessageId)
+        .slice(-this.config.context.max_history_messages);
+
+      // Which user messages may re-send their attachments: the last two user turns.
+      const imageTurns = new Set<string>();
+      let turns = 0;
+      for (let i = history.length - 1; i >= 0; i--) {
+        const message = history[i];
+        if (message === undefined || message.role !== "user") continue;
+        turns += 1;
+        if (turns > 2) break;
+        imageTurns.add(message.id);
+      }
+
+      for (const message of history) {
+        if (message.role === "assistant") {
+          if (message.text.trim().length === 0 && message.images === undefined) continue;
+          const text = message.text.trim().length > 0 ? message.text : "(generated an image in response to the user)";
+          messages.push({ role: "assistant", content: text });
+          continue;
+        }
+        if (vision && message.attachments.length > 0 && imageTurns.has(message.id)) {
+          const parts: ContentPart[] = [];
+          if (message.text.trim().length > 0) parts.push({ type: "text", text: message.text });
+          for (const part of await this.attachmentParts(message.attachments)) parts.push(part);
+          messages.push({ role: "user", content: parts });
+        } else {
+          let text = message.text;
+          if (!vision && message.attachments.length > 0) {
+            text += `\n[The user attached ${message.attachments.length} image(s) to this message, but the current model cannot see images.]`;
+          }
+          messages.push({ role: "user", content: text });
+        }
+      }
+    }
+
+    const attachments = job.attachments ?? [];
+    const parts: ContentPart[] = [];
+    if (job.prompt.trim().length > 0) parts.push({ type: "text", text: job.prompt });
+    if (attachments.length > 0 && vision) {
+      for (const part of await this.attachmentParts(attachments)) parts.push(part);
+    } else if (attachments.length > 0) {
+      parts.push({ type: "text", text: `[The user attached ${attachments.length} image(s), but the current model cannot see images.]` });
+    }
+    if (parts.length === 0) parts.push({ type: "text", text: "(The user sent only image attachments.)" });
+    // A single text part goes as a plain string - the most compatible shape for any backend.
+    messages.push({ role: "user", content: parts.length === 1 && parts[0]?.type === "text" ? parts[0].text : parts });
+    return messages;
+  }
+
+  /** Attachments as OpenAI vision parts (base64 data URLs); unreadable ones are skipped. */
+  private async attachmentParts(attachments: Attachment[]): Promise<ContentPart[]> {
+    const parts: ContentPart[] = [];
+    for (const attachment of attachments) {
+      const upload = this.conversations.getUpload(attachment.id);
+      if (upload === undefined || !this.conversations.uploadExists(upload)) continue;
+      try {
+        const data = this.conversations.readUpload(upload);
+        parts.push({ type: "image_url", image_url: { url: `data:${upload.mime};base64,${data.toString("base64")}` } });
+      } catch {
+        // An unreadable file must not sink the whole job.
+      }
+    }
+    return parts;
+  }
+
+  /** Attachments as raw bytes for image2image workflows (uploaded to ComfyUI). */
+  private readAttachmentImages(attachments: Attachment[]): Array<{ name: string; data: Buffer; mime: string }> {
+    const images: Array<{ name: string; data: Buffer; mime: string }> = [];
+    for (const attachment of attachments) {
+      const upload = this.conversations.getUpload(attachment.id);
+      if (upload === undefined || !this.conversations.uploadExists(upload)) continue;
+      try {
+        images.push({ name: upload.name, data: this.conversations.readUpload(upload), mime: upload.mime });
+      } catch {
+        // Skip unreadable files.
+      }
+    }
+    return images;
   }
 
   /** Idle timer: after N quiet seconds with no jobs, release the card completely. */

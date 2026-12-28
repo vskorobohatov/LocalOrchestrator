@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import fastifyStatic from "@fastify/static";
 import path from "node:path";
 import { createReadStream, existsSync, statSync } from "node:fs";
@@ -8,6 +8,9 @@ import { RcClient } from "../rc/client.js";
 import { VramArbiter } from "../vram/arbiter.js";
 import { JobStore } from "../store/jobs.js";
 import { UserStore, hashPassword, verifyPassword, type User } from "../store/users.js";
+import { ConversationStore, UPLOAD_MIMES, type Attachment, type Conversation } from "../store/conversations.js";
+import { JobEventBus } from "../events.js";
+import { loadInstructions } from "../instructions.js";
 import { RateLimiter } from "./rateLimit.js";
 import { JobPipeline } from "../pipeline.js";
 
@@ -32,6 +35,18 @@ function bearerToken(header: string | undefined): string {
   return header !== undefined && header.startsWith("Bearer ") ? header.slice(7) : "";
 }
 
+/** Row-level isolation: users only ever touch their own conversations. */
+function ownsConversation(request: FastifyRequest, conversation: Conversation): boolean {
+  if (request.isAdmin === true) return true;
+  return request.authUser !== undefined && conversation.ownerId === request.authUser.userId;
+}
+
+/** Jobs of users are private; legacy admin jobs (no owner) are visible to admins only. */
+function canAccessJob(request: FastifyRequest, job: { ownerId?: string }): boolean {
+  if (request.isAdmin === true) return true;
+  return request.authUser !== undefined && job.ownerId === request.authUser.userId;
+}
+
 const MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -54,11 +69,20 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const store = new JobStore(path.join(rootDir, "data"));
   store.recoverInterrupted();
   const users = new UserStore(path.join(rootDir, "data"));
-  const pipeline = new JobPipeline(config, store, arbiter, rootDir);
+  const conversations = new ConversationStore(path.join(rootDir, "data"));
+  const bus = new JobEventBus();
+  const instructions = loadInstructions(path.join(rootDir, config.router.instructions_dir));
+  const pipeline = new JobPipeline(config, store, arbiter, rootDir, conversations, bus, instructions);
   // Auth brute-force guard: the GUI is reachable through a public tunnel, so the
   // credential entry points get a fixed-window per-IP limit.
   const authLimiter = new RateLimiter(10, 15 * 60_000);
   const sessionTtlMs = config.auth.session_days * 86_400_000;
+
+  // Image uploads arrive as raw bytes: whitelisted image content types are parsed
+  // straight into Buffers instead of forcing a JSON/multipart envelope on clients.
+  app.addContentTypeParser(Object.keys(UPLOAD_MIMES), { parseAs: "buffer" }, (_request, body, done) => {
+    done(null, body);
+  });
 
   // ---- auth -----------------------------------------------------------------
   // Two accepted credentials: the orchestrator's own GUI token (ORCH_AUTH_TOKEN, injected
@@ -105,6 +129,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       queue_depth: pipeline.queueDepth,
       workflows: pipeline.workflowList,
       rc_reachable: await rc.isReachable(),
+      /** Whether the default model accepts image attachments - the GUI hides the paperclip when false. */
+      vision: config.strata.default_model_vision,
+      max_upload_bytes: config.uploads.max_bytes,
+      max_attachments: config.uploads.max_attachments,
     };
   });
 
@@ -217,41 +245,102 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (user === undefined || !(await verifyPassword(password, user.passwordHash))) {
       return reply.code(401).send({ error: "password is incorrect" });
     }
-    // Conversations and uploads are cascade-deleted through the conversation store,
-    // which lands with the per-user data milestone.
+    // Conversations, messages and upload files go with the account.
+    conversations.deleteForUser(user.id);
     users.deleteUser(user.id);
     return { ok: true };
   });
 
   // ---- jobs -------------------------------------------------------------------
+  // A job is either conversation-bound (the GUI chat: messages are recorded, the model
+  // receives history + attachments) or standalone (prompt-only API/automation calls).
   app.post("/api/jobs", async (request, reply) => {
-    const body = request.body as { prompt?: unknown } | undefined;
+    const body = request.body as { prompt?: unknown; conversation_id?: unknown; attachments?: unknown } | undefined;
     const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
-    if (prompt.length === 0 || prompt.length > 8000) {
-      return reply.code(400).send({ error: "prompt must be a non-empty string of at most 8000 characters" });
+    if (prompt.length > 8000) {
+      return reply.code(400).send({ error: "prompt must be at most 8000 characters" });
     }
+
+    // Attachments must exist and belong to the requester (admins may reference anyone's).
+    const rawIds = Array.isArray(body?.attachments) ? body.attachments : [];
+    if (rawIds.length > config.uploads.max_attachments) {
+      return reply.code(400).send({ error: `at most ${config.uploads.max_attachments} attachments per message` });
+    }
+    const attachments: Attachment[] = [];
+    for (const rawId of rawIds) {
+      if (typeof rawId !== "string") return reply.code(400).send({ error: "attachments must be upload ids" });
+      const upload = conversations.getUpload(rawId);
+      const allowed = upload !== undefined && (request.isAdmin === true || upload.ownerId === request.authUser?.userId);
+      if (!allowed) return reply.code(400).send({ error: `unknown attachment: ${rawId}` });
+      if (upload !== undefined) attachments.push({ id: upload.id, name: upload.name, mime: upload.mime });
+    }
+    if (prompt.length === 0 && attachments.length === 0) {
+      return reply.code(400).send({ error: "a message needs text or at least one attachment (prompt at most 8000 characters)" });
+    }
+
+    let conversation: Conversation | undefined;
+    if (typeof body?.conversation_id === "string" && body.conversation_id.length > 0) {
+      conversation = conversations.getConversation(body.conversation_id);
+      if (conversation === undefined || !ownsConversation(request, conversation)) {
+        return reply.code(404).send({ error: "conversation not found" });
+      }
+    }
+
     if (!(await rc.isReachable())) {
       return reply.code(503).send({ error: "control plane unavailable: RemoteControl is not answering on " + config.rc.url });
     }
-    const job = pipeline.submit(prompt);
-    return reply.code(202).send(job);
+
+    let userMessageId: string | undefined;
+    if (conversation !== undefined) {
+      const userMessage = conversations.addMessage(conversation.id, "user", prompt, { attachments });
+      userMessageId = userMessage.id;
+      // First real message titles the chat (mirrors the old client-side behaviour, now cross-device).
+      if (conversation.title === "New chat" && prompt.length > 0) {
+        conversations.renameConversation(conversation.id, prompt.length > 48 ? `${prompt.slice(0, 48)}…` : prompt);
+      }
+    }
+
+    const job = pipeline.submit({
+      prompt,
+      ...(request.authUser === undefined ? {} : { ownerId: request.authUser.userId }),
+      ...(conversation === undefined ? {} : { conversationId: conversation.id, userMessageId }),
+      ...(attachments.length === 0 ? {} : { attachments }),
+    });
+    // The assistant message is created synchronously right after submit: the pipeline
+    // cannot reach it before this handler finishes (its first step is a network await).
+    let assistantMessageId: string | undefined;
+    if (conversation !== undefined) {
+      const assistantMessage = conversations.addMessage(conversation.id, "assistant", "", { jobId: job.id, state: "pending" });
+      assistantMessageId = assistantMessage.id;
+    }
+    return reply.code(202).send({
+      id: job.id,
+      conversation_id: conversation?.id,
+      user_message_id: userMessageId,
+      assistant_message_id: assistantMessageId,
+    });
   });
 
   app.get("/api/jobs", async (request) => {
     const query = request.query as { limit?: string };
     const limit = Math.min(Math.max(Number(query.limit ?? 50) || 50, 1), 200);
-    return { jobs: store.list(limit) };
+    const jobs = store.list(limit);
+    if (request.isAdmin === true) return { jobs };
+    const userId = request.authUser?.userId;
+    return { jobs: jobs.filter((job) => userId !== undefined && job.ownerId === userId) };
   });
 
   app.get("/api/jobs/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
     const job = store.get(id);
-    if (job === undefined) return reply.code(404).send({ error: "job not found" });
+    if (job === undefined || !canAccessJob(request, job)) return reply.code(404).send({ error: "job not found" });
     return job;
   });
 
   app.delete("/api/jobs/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
+    const job = store.get(id);
+    if (job === undefined || !canAccessJob(request, job)) return reply.code(404).send({ error: "job not found" });
     const cancelled = pipeline.cancel(id);
     if (!cancelled) return reply.code(409).send({ error: "job cannot be cancelled (unknown, finished, or already running past its checkpoint)" });
     return { ok: true };
@@ -260,6 +349,8 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // ---- artifacts ---------------------------------------------------------------
   app.get("/api/jobs/:id/artifacts/:file", async (request, reply) => {
     const { id, file } = request.params as { id: string; file: string };
+    const job = store.get(id);
+    if (job === undefined || !canAccessJob(request, job)) return reply.code(404).send({ error: "artifact not found" });
     // Path-traversal guard: the artifact name must stay inside its job directory.
     const safeName = path.basename(file);
     const filePath = path.join(rootDir, config.results_dir, id, safeName);
@@ -268,6 +359,148 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     }
     const ext = path.extname(safeName).toLowerCase();
     return reply.type(MIME[ext] ?? "application/octet-stream").send(createReadStream(filePath));
+  });
+
+  // ---- job event stream (SSE) -------------------------------------------------------
+  // EventSource cannot send an Authorization header, so the GUI reads this stream via
+  // fetch + ReadableStream; on the wire it is plain SSE over the hijacked reply.
+  app.get("/api/jobs/:id/stream", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const job = store.get(id);
+    if (job === undefined || !canAccessJob(request, job)) return reply.code(404).send({ error: "job not found" });
+
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      // nginx buffers proxied responses by default - this header opts this route out.
+      "X-Accel-Buffering": "no",
+    });
+    const write = (event: unknown): void => {
+      reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
+    let heartbeat: NodeJS.Timeout | undefined;
+    let unsubscribe: () => void = () => {};
+    const cleanup = (): void => {
+      if (heartbeat !== undefined) clearInterval(heartbeat);
+      unsubscribe();
+      reply.raw.end();
+    };
+    // Snapshot first: a client connecting mid-job syncs without a second round trip.
+    write({ type: "state", job });
+    const snapshot = bus.subscribeWithSnapshot(id, write);
+    unsubscribe = snapshot.unsubscribe;
+    if (snapshot.accumulated.length > 0) write({ type: "delta", text: snapshot.accumulated });
+    // Already-finished jobs close immediately with their terminal event.
+    if (job.state === "done") {
+      write({ type: "done", job });
+      cleanup();
+      return;
+    }
+    if (job.state === "failed") {
+      write({ type: "error", message: job.error ?? "job failed" });
+      cleanup();
+      return;
+    }
+    if (job.state === "cancelled") {
+      write({ type: "cancelled" });
+      cleanup();
+      return;
+    }
+    // Heartbeat keeps intermediaries (nginx, the tunnel) from closing an idle stream.
+    heartbeat = setInterval(() => reply.raw.write(": ping\n\n"), 15_000);
+    request.raw.on("close", cleanup);
+  });
+
+  // ---- conversations (server-owned, per user) --------------------------------------
+  // The GUI used to keep chats in localStorage; they now live here so the model can
+  // see the conversation, images survive reloads, and every device shares one history.
+  app.get("/api/conversations", async (request) => {
+    // Admin token sees everything; a user session sees only its own conversations.
+    return { conversations: conversations.listConversations(request.authUser?.userId ?? null) };
+  });
+
+  app.post("/api/conversations", async (request, reply) => {
+    const body = request.body as { title?: unknown } | undefined;
+    const ownerId = request.authUser?.userId ?? "admin";
+    const conversation = conversations.createConversation(ownerId, typeof body?.title === "string" ? body.title : undefined);
+    return reply.code(201).send({ conversation });
+  });
+
+  app.get("/api/conversations/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const conversation = conversations.getConversation(id);
+    if (conversation === undefined || !ownsConversation(request, conversation)) {
+      return reply.code(404).send({ error: "conversation not found" });
+    }
+    return { conversation, messages: conversations.listMessages(id) };
+  });
+
+  app.patch("/api/conversations/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const conversation = conversations.getConversation(id);
+    if (conversation === undefined || !ownsConversation(request, conversation)) {
+      return reply.code(404).send({ error: "conversation not found" });
+    }
+    const body = request.body as { title?: unknown } | undefined;
+    const title = typeof body?.title === "string" ? body.title : "";
+    if (!conversations.renameConversation(id, title)) {
+      return reply.code(400).send({ error: "title must be a non-empty string" });
+    }
+    return { conversation: conversations.getConversation(id) };
+  });
+
+  app.delete("/api/conversations/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const conversation = conversations.getConversation(id);
+    if (conversation === undefined || !ownsConversation(request, conversation)) {
+      return reply.code(404).send({ error: "conversation not found" });
+    }
+    conversations.deleteConversation(id);
+    return { ok: true };
+  });
+
+  // ---- uploads (image attachments) ---------------------------------------------------
+  // Raw bytes, not multipart: the content-type parser registered at startup hands the
+  // handler a Buffer directly. Size is capped per route (413 on overflow).
+  app.post("/api/uploads", { bodyLimit: config.uploads.max_bytes }, async (request, reply) => {
+    const ownerId = request.authUser?.userId ?? "admin";
+    const mime = (request.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+    if (UPLOAD_MIMES[mime] === undefined) {
+      return reply.code(415).send({ error: "unsupported image type - use png, jpeg, webp or gif" });
+    }
+    const data = request.body;
+    if (!Buffer.isBuffer(data) || data.byteLength === 0) {
+      return reply.code(400).send({ error: "empty or malformed upload body" });
+    }
+    const query = request.query as { name?: string };
+    const name = typeof query.name === "string" ? query.name : "image";
+    const upload = conversations.createUpload(ownerId, name, mime, data);
+    return reply.code(201).send({
+      id: upload.id,
+      url: `api/uploads/${upload.id}`,
+      name: upload.name,
+      mime: upload.mime,
+      bytes: upload.bytes,
+    });
+  });
+
+  app.get("/api/uploads/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const upload = conversations.getUpload(id);
+    const allowed = upload !== undefined && (request.isAdmin === true || upload.ownerId === request.authUser?.userId);
+    if (!allowed || !conversations.uploadExists(upload)) return reply.code(404).send({ error: "upload not found" });
+    return reply.type(upload.mime).send(createReadStream(conversations.uploadPath(upload)));
+  });
+
+  app.delete("/api/uploads/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const upload = conversations.getUpload(id);
+    const allowed = upload !== undefined && (request.isAdmin === true || upload.ownerId === request.authUser?.userId);
+    if (!allowed) return reply.code(404).send({ error: "upload not found" });
+    conversations.deleteUpload(id);
+    return { ok: true };
   });
 
   // ---- vram release --------------------------------------------------------------
@@ -310,6 +543,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   app.addHook("onClose", async () => {
     store.close();
     users.close();
+    conversations.close();
   });
   return app;
 }

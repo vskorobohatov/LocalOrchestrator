@@ -1,0 +1,59 @@
+import type { Job } from "./store/jobs.js";
+
+/** Events streamed to GUI subscribers of a running job (SSE frames on /api/jobs/:id/stream). */
+export type JobEvent =
+  /** Full job snapshot - sent on stream connect so the client can sync state. */
+  | { type: "state"; job: Job }
+  /** An appended chunk of the streaming text answer. */
+  | { type: "delta"; text: string }
+  /** Discard accumulated text (the escalation re-run starts from scratch). */
+  | { type: "reset" }
+  /** ComfyUI sampling progress (KSampler steps). */
+  | { type: "progress"; value: number; max: number; node?: string }
+  | { type: "done"; job: Job }
+  | { type: "cancelled" }
+  | { type: "error"; message: string };
+
+/**
+ * Per-job publish/subscribe with a text accumulator, so a client that connects
+ * mid-stream (or reconnects after a drop) receives everything written so far as
+ * one snapshot delta before live events continue.
+ */
+export class JobEventBus {
+  private readonly subscribers = new Map<string, Set<(event: JobEvent) => void>>();
+  private readonly text = new Map<string, string>();
+
+  publish(jobId: string, event: JobEvent): void {
+    if (event.type === "delta") {
+      this.text.set(jobId, (this.text.get(jobId) ?? "") + event.text);
+    } else if (event.type === "reset") {
+      this.text.delete(jobId);
+    } else if (event.type === "done" || event.type === "error" || event.type === "cancelled") {
+      // Finished jobs keep their accumulator briefly for in-flight snapshots;
+      // the authoritative final state lives in the job store.
+      const timer = setTimeout(() => this.text.delete(jobId), 60_000);
+      timer.unref();
+    }
+    const set = this.subscribers.get(jobId);
+    if (set === undefined) return;
+    for (const fn of set) fn(event);
+  }
+
+  /** Subscribe and read the accumulator atomically (synchronous - no lost-delta race). */
+  subscribeWithSnapshot(jobId: string, fn: (event: JobEvent) => void): { accumulated: string; unsubscribe: () => void } {
+    const accumulated = this.text.get(jobId) ?? "";
+    let set = this.subscribers.get(jobId);
+    if (set === undefined) {
+      set = new Set();
+      this.subscribers.set(jobId, set);
+    }
+    set.add(fn);
+    return {
+      accumulated,
+      unsubscribe: () => {
+        set?.delete(fn);
+        if (set !== undefined && set.size === 0) this.subscribers.delete(jobId);
+      },
+    };
+  }
+}
