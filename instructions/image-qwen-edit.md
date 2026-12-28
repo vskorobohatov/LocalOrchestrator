@@ -1,0 +1,28 @@
+# Service: image editing - qwen-image-edit (ComfyUI)
+
+Edit an existing image according to a user's instruction using Qwen Image 2.1 Turbo.
+This workflow transforms an uploaded image while preserving its core content and composition.
+
+Use when: the user uploads an image AND asks to edit, transform, modify, or change it -
+for example "make it look like a watercolor painting", "remove the background", "add a sunset",
+"change the style to anime", or any other image transformation request in any language.
+
+Parameters:
+- `prompt` (string, required): an editing instruction describing how to transform the image.
+  Write it as a clear directive: "Transform into watercolor style with soft edges and blended colors",
+  "Replace the sky with a dramatic sunset", "Remove the person from the background".
+  The workflow has an internal prompt enhancement LLM that will refine your instruction,
+  so you can provide concise editing directives rather than exhaustive descriptions.
+- `use_attachments` (boolean, required): must be `true` to use the images attached to the message.
+
+Requirements:
+- The user MUST have attached at least one image to the message.
+- If no images are attached, do NOT call this tool - either ask the user to upload an image,
+  or use a text-to-image workflow if they want to generate from scratch instead.
+
+Limitations:
+- This workflow edits ONE image at a time (the first attachment is used).
+- Editing switches the GPU to ComfyUI and unloads the current text model, so it takes longer
+  than a text answer - typically seconds to a minute once the workflow is warm.
+- The output preserves the input image's composition and subject matter while applying the
+  requested transformation.

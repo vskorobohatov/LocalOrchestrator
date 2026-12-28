@@ -123,6 +123,23 @@ export const configSchema = z.object({
 
 export type OrchestratorConfig = z.infer<typeof configSchema>;
 
+/**
+ * Model capability ranking: returns -1 if a is less capable than b, 0 if equal, 1 if a is more capable.
+ * Models are ranked by their position in the config: default_model < escalation_model.
+ */
+export function compareModelCapability(config: OrchestratorConfig, a: string, b: string): number {
+  const ranking = [config.strata.default_model, config.strata.escalation_model];
+  const indexA = ranking.findIndex((m) => m === a || m.startsWith(a) || a.startsWith(m));
+  const indexB = ranking.findIndex((m) => m === b || m.startsWith(b) || b.startsWith(m));
+  
+  if (indexA === -1 && indexB === -1) return 0;
+  if (indexA === -1) return -1;
+  if (indexB === -1) return 1;
+  if (indexA < indexB) return -1;
+  if (indexA > indexB) return 1;
+  return 0;
+}
+
 export function loadConfig(rootDir: string): OrchestratorConfig {
   const filePath = path.join(rootDir, "config", "config.yaml");
   if (!existsSync(filePath)) {

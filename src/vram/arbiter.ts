@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import type { OrchestratorConfig } from "../config.js";
+import { compareModelCapability } from "../config.js";
 import type { RcClient } from "../rc/client.js";
 
 export type VramOwner = "none" | "strata" | "comfyui";
@@ -142,6 +143,11 @@ export class VramArbiter {
         // An unverifiable probe keeps the current instance: a wrong-model job is cheaper
         // than a needless multi-minute restart.
         if (loaded === null || loaded === model || model.startsWith(loaded) || loaded.startsWith(model)) return;
+        
+        // Check if the loaded model is MORE capable than the requested one - if so, keep it.
+        const capability = compareModelCapability(this.config, loaded, model);
+        if (capability > 0) return;
+        
         // Wrong profile on the card: swap it for the requested one.
         await this.rc.stopService(this.config.strata.service_id);
         this.owner = "none";
