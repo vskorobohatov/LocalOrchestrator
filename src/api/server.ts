@@ -2,11 +2,35 @@ import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
 import path from "node:path";
 import { createReadStream, existsSync, statSync } from "node:fs";
+import { timingSafeEqual } from "node:crypto";
 import type { OrchestratorConfig } from "../config.js";
 import { RcClient } from "../rc/client.js";
 import { VramArbiter } from "../vram/arbiter.js";
 import { JobStore } from "../store/jobs.js";
+import { UserStore, hashPassword, verifyPassword, type User } from "../store/users.js";
+import { RateLimiter } from "./rateLimit.js";
 import { JobPipeline } from "../pipeline.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    /** Set when the request authenticated with a user session token. */
+    authUser?: { userId: string; username: string };
+    /** Set when the request authenticated with the operator (admin) token. */
+    isAdmin?: boolean;
+  }
+}
+
+const USERNAME_RE = /^[a-z0-9_.-]{3,32}$/;
+
+function safeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+function bearerToken(header: string | undefined): string {
+  return header !== undefined && header.startsWith("Bearer ") ? header.slice(7) : "";
+}
 
 const MIME: Record<string, string> = {
   ".png": "image/png",
@@ -29,7 +53,12 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const arbiter = new VramArbiter(config, rc);
   const store = new JobStore(path.join(rootDir, "data"));
   store.recoverInterrupted();
+  const users = new UserStore(path.join(rootDir, "data"));
   const pipeline = new JobPipeline(config, store, arbiter, rootDir);
+  // Auth brute-force guard: the GUI is reachable through a public tunnel, so the
+  // credential entry points get a fixed-window per-IP limit.
+  const authLimiter = new RateLimiter(10, 15 * 60_000);
+  const sessionTtlMs = config.auth.session_days * 86_400_000;
 
   // ---- auth -----------------------------------------------------------------
   // Two accepted credentials: the orchestrator's own GUI token (ORCH_AUTH_TOKEN, injected
@@ -44,13 +73,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     // (http://127.0.0.1:8094/gui/ -> /gui) and behind nginx, where the browser sits
     // at /apps/orchestrator/gui/ and an absolute path would escape the prefix.
     if (url === "/gui/") return reply.redirect("../gui", 301);
-    if (url === "/health" || url === "/" || url.startsWith("/gui") || !url.startsWith("/api/")) return;
-    const header = request.headers.authorization ?? "";
-    const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-    const accepted = token.length > 0 && (token === config.auth_token || token === config.rc.token);
-    if (!accepted) {
-      return reply.code(401).send({ error: "unauthorized" });
+    // unlock is the app's entry point - by definition it carries no credential yet.
+    if (url === "/health" || url === "/" || url.startsWith("/gui") || !url.startsWith("/api/") || url === "/api/auth/unlock") return;
+    const token = bearerToken(request.headers.authorization);
+    // Operator token: full access (GUI bootstrap, automation, RC break-glass parity).
+    if (token.length > 0 && (safeEqual(token, config.auth_token) || safeEqual(token, config.rc.token))) {
+      request.isAdmin = true;
+      return;
     }
+    // User session token: scoped access to that user's own data.
+    const session = users.resolveSession(token);
+    if (session !== undefined) {
+      request.authUser = session;
+      return;
+    }
+    return reply.code(401).send({ error: "unauthorized" });
   });
 
   // ---- health & state --------------------------------------------------------
@@ -69,6 +106,121 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       workflows: pipeline.workflowList,
       rc_reachable: await rc.isReachable(),
     };
+  });
+
+  // ---- auth: two-step access ----------------------------------------------------
+  // Step 1: the operator token unlocks the app (POST /api/auth/unlock, the only
+  // unauthenticated endpoint). Step 2: users identify themselves with username/password;
+  // login and register additionally require the operator token, so no account can be
+  // reached or created without it. Day-to-day API calls then use the session token.
+  app.post("/api/auth/unlock", async (request, reply) => {
+    const key = `unlock:${request.ip}`;
+    if (!authLimiter.allow(key)) return reply.code(429).send({ error: "too many attempts - try again later" });
+    const body = request.body as { token?: unknown } | undefined;
+    const token = typeof body?.token === "string" ? body.token.trim() : "";
+    if (token.length === 0 || !(safeEqual(token, config.auth_token) || safeEqual(token, config.rc.token))) {
+      return reply.code(401).send({ error: "invalid access token" });
+    }
+    authLimiter.reset(key);
+    const userCount = users.countUsers();
+    return {
+      ok: true,
+      users_exist: userCount > 0,
+      // The first account can always be created, even with registration closed:
+      // a fresh install must be able to bootstrap without operator guesswork.
+      allow_registration: config.auth.allow_registration || userCount === 0,
+    };
+  });
+
+  app.post("/api/auth/register", async (request, reply) => {
+    // The auth hook already required the operator token for this route.
+    const key = `register:${request.ip}`;
+    if (!authLimiter.allow(key)) return reply.code(429).send({ error: "too many attempts - try again later" });
+    const userCount = users.countUsers();
+    if (!config.auth.allow_registration && userCount > 0) {
+      return reply.code(403).send({ error: "registration is closed on this orchestrator" });
+    }
+    const body = request.body as { username?: unknown; password?: unknown } | undefined;
+    const username = typeof body?.username === "string" ? body.username.trim().toLowerCase() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
+    if (!USERNAME_RE.test(username)) {
+      return reply.code(400).send({ error: "username must be 3-32 characters: letters, digits, dot, dash, underscore" });
+    }
+    if (password.length < config.auth.min_password_length || password.length > 128) {
+      return reply.code(400).send({ error: `password must be at least ${config.auth.min_password_length} characters` });
+    }
+    let user: User | undefined;
+    try {
+      user = users.createUser(username, await hashPassword(password));
+    } catch {
+      // UNIQUE constraint: a concurrent registration with the same name won the race.
+      user = undefined;
+    }
+    if (user === undefined) {
+      return reply.code(409).send({ error: "username is already taken" });
+    }
+    authLimiter.reset(key);
+    const session = users.createSession(user.id, sessionTtlMs);
+    return reply.code(201).send({ token: session.token, user: { id: user.id, username: user.username } });
+  });
+
+  app.post("/api/auth/login", async (request, reply) => {
+    const key = `login:${request.ip}`;
+    if (!authLimiter.allow(key)) return reply.code(429).send({ error: "too many attempts - try again later" });
+    const body = request.body as { username?: unknown; password?: unknown } | undefined;
+    const username = typeof body?.username === "string" ? body.username.trim().toLowerCase() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
+    const user = users.findByUsername(username);
+    // One generic error for unknown user and wrong password - no account enumeration.
+    if (user === undefined || !(await verifyPassword(password, user.passwordHash))) {
+      return reply.code(401).send({ error: "invalid username or password" });
+    }
+    authLimiter.reset(key);
+    const session = users.createSession(user.id, sessionTtlMs);
+    return { token: session.token, user: { id: user.id, username: user.username } };
+  });
+
+  app.get("/api/auth/me", async (request) => {
+    if (request.authUser !== undefined) return { user: request.authUser, isAdmin: false };
+    return { user: null, isAdmin: request.isAdmin === true };
+  });
+
+  app.post("/api/auth/logout", async (request, reply) => {
+    if (request.authUser === undefined) return reply.code(400).send({ error: "logout requires a user session" });
+    users.deleteSession(bearerToken(request.headers.authorization));
+    return { ok: true };
+  });
+
+  app.patch("/api/auth/password", async (request, reply) => {
+    if (request.authUser === undefined) return reply.code(403).send({ error: "a user session is required" });
+    const body = request.body as { current?: unknown; next?: unknown } | undefined;
+    const current = typeof body?.current === "string" ? body.current : "";
+    const next = typeof body?.next === "string" ? body.next : "";
+    const user = users.findByUsername(request.authUser.username);
+    if (user === undefined || !(await verifyPassword(current, user.passwordHash))) {
+      return reply.code(401).send({ error: "current password is incorrect" });
+    }
+    if (next.length < config.auth.min_password_length || next.length > 128) {
+      return reply.code(400).send({ error: `password must be at least ${config.auth.min_password_length} characters` });
+    }
+    users.updatePassword(user.id, await hashPassword(next));
+    // Keep the presenting device logged in; drop every other session of the user.
+    users.deleteOtherSessions(user.id, bearerToken(request.headers.authorization));
+    return { ok: true };
+  });
+
+  app.delete("/api/auth/account", async (request, reply) => {
+    if (request.authUser === undefined) return reply.code(403).send({ error: "a user session is required" });
+    const body = request.body as { password?: unknown } | undefined;
+    const password = typeof body?.password === "string" ? body.password : "";
+    const user = users.findByUsername(request.authUser.username);
+    if (user === undefined || !(await verifyPassword(password, user.passwordHash))) {
+      return reply.code(401).send({ error: "password is incorrect" });
+    }
+    // Conversations and uploads are cascade-deleted through the conversation store,
+    // which lands with the per-user data milestone.
+    users.deleteUser(user.id);
+    return { ok: true };
   });
 
   // ---- jobs -------------------------------------------------------------------
@@ -155,6 +307,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     void arbiter.release().catch((error: unknown) => app.log.warn({ error }, "idle release failed"));
   });
 
-  app.addHook("onClose", async () => store.close());
+  app.addHook("onClose", async () => {
+    store.close();
+    users.close();
+  });
   return app;
 }

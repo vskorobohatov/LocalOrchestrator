@@ -82,6 +82,15 @@ const routerSchema = z.object({
   llm_routing_when_loaded: z.boolean().default(true),
 });
 
+const authSchema = z.object({
+  /** Let users create their own accounts. The FIRST account is always creatable -
+   *  a fresh install must be able to bootstrap even with registration closed. */
+  allow_registration: z.boolean().default(true),
+  min_password_length: z.number().int().min(6).max(128).default(10),
+  /** Session lifetime in days; rolls forward automatically while a session is used. */
+  session_days: z.number().int().min(1).max(365).default(90),
+});
+
 export const configSchema = z.object({
   server: serverSchema.prefault({}),
   auth_token: z.string().min(16, "auth_token must be at least 16 characters"),
@@ -90,6 +99,7 @@ export const configSchema = z.object({
   comfyui: comfyuiSchema.prefault({}),
   vram: vramSchema.prefault({}),
   router: routerSchema.prefault({}),
+  auth: authSchema.prefault({}),
   /** Service ids the arbiter may start and stop. steam-vd must never appear here. */
   managed_services: z.array(z.string().min(1)).min(1).prefault(["strata-v2", "comfyui"]),
   results_dir: z.string().min(1).prefault("data/results"),

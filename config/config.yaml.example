@@ -47,6 +47,17 @@ router:
   # Use strata tool-calling for ambiguous prompts, but only when it is already loaded.
   llm_routing_when_loaded: true
 
+# User accounts - step 2 of access. The orchestrator token unlocks the app; accounts
+# identify who is using it (per-user conversations, private attachments). Passwords are
+# scrypt-hashed with native Node crypto; sessions are stored hashed in SQLite.
+auth:
+  # Let users create their own accounts. The first account can always be created,
+  # even after flipping this to false - a fresh install must be able to bootstrap.
+  allow_registration: true
+  min_password_length: 10
+  # Session lifetime in days; extended automatically while the session is used.
+  session_days: 90
+
 # The arbiter may only ever address these service ids. steam-vd must never appear here.
 managed_services:
   - strata-v2
