@@ -529,7 +529,20 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // The React app builds to dist/web; serve it so / and /gui both land on the chat.
   const webDir = path.join(rootDir, "dist", "web");
   if (existsSync(webDir)) {
-    await app.register(fastifyStatic, { root: webDir, prefix: "/", index: ["index.html"], wildcard: false });
+    await app.register(fastifyStatic, { 
+      root: webDir, 
+      prefix: "/", 
+      index: ["index.html"], 
+      wildcard: false,
+      setHeaders: (reply, path) => {
+        // Don't cache HTML files during development
+        if (path.endsWith('.html')) {
+          reply.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+          reply.header('Pragma', 'no-cache');
+          reply.header('Expires', '0');
+        }
+      }
+    });
   }
   // /gui serves the same chat page as / (the phone URL from the RC card description).
   app.get("/gui", async (_request, reply) => {
