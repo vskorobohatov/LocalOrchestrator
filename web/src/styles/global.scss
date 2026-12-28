@@ -55,6 +55,33 @@ body {
   color: var(--lo-text);
   font: 15px/1.5 var(--lo-font-body);
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Kill double-tap zoom and the 300ms tap delay on touch devices. Scrolling is unaffected -
+   manipulation only disables double-tap-to-zoom, not pan/pinch gestures. */
+button,
+a,
+input,
+textarea,
+select,
+label,
+[role='button'] {
+  touch-action: manipulation;
+}
+
+/* iOS Safari force-zooms into any focused form control whose font-size is below 16px and
+   ignores maximum-scale for accessibility. 16px on coarse pointers removes the focus zoom
+   without changing the desktop design's 15px rhythm. !important is deliberate: several
+   component stylesets set smaller font-sizes with class specificity, and this must stay
+   the single source of truth for the zoom threshold instead of being re-declared per
+   component. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
 }
 
 body {
