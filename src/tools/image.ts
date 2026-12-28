@@ -144,6 +144,62 @@ export interface ImageJobOptions {
   inputImages?: Array<{ name: string; data: Buffer; mime: string }>;
   /** Aborts the wait loop when the job is cancelled. */
   signal?: AbortSignal;
+  /** Live sampling progress (KSampler steps) from ComfyUI's WebSocket API, when available. */
+  onProgress?: (progress: ImageProgress) => void;
+}
+
+export interface ImageProgress {
+  value: number;
+  max: number;
+  node?: string;
+}
+
+/**
+ * Live sampling progress via ComfyUI's WebSocket API. ComfyUI broadcasts every
+ * event to every connected client, so messages are filtered by prompt_id. The
+ * socket is strictly best-effort: any failure leaves the /history polling loop
+ * (the source of truth for completion) untouched. Returns a close function.
+ */
+function trackProgress(
+  comfyUrl: string,
+  promptId: string,
+  clientId: string,
+  onProgress: ((progress: ImageProgress) => void) | undefined,
+): () => void {
+  if (onProgress === undefined) return () => {};
+  let socket: WebSocket | null = null;
+  try {
+    const wsUrl = new URL('/ws', comfyUrl);
+    wsUrl.protocol = comfyUrl.startsWith('https') ? 'wss:' : 'ws:';
+    wsUrl.searchParams.set('clientId', clientId);
+    socket = new WebSocket(wsUrl.toString());
+    socket.onmessage = (event: MessageEvent) => {
+      try {
+        const message = JSON.parse(String(event.data)) as { type?: string; data?: Record<string, unknown> };
+        if (message.type !== 'progress' || message.data === undefined) return;
+        if (message.data['prompt_id'] !== promptId) return;
+        const value = Number(message.data['value']);
+        const max = Number(message.data['max']);
+        if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return;
+        const node = typeof message.data['node'] === 'string' ? message.data['node'] : undefined;
+        onProgress({ value, max, ...(node === undefined ? {} : { node }) });
+      } catch {
+        // Malformed frame: ignore, polling still decides completion.
+      }
+    };
+    socket.onerror = () => {
+      // A dead socket must never affect the job; history polling carries on.
+    };
+  } catch {
+    // Unparseable URL or unsupported environment: progress stays unavailable.
+  }
+  return () => {
+    try {
+      socket?.close();
+    } catch {
+      // Already closed.
+    }
+  };
 }
 
 /**
@@ -183,27 +239,37 @@ export async function runImageJob(
   const promptId = queued.prompt_id;
   if (promptId === undefined) throw new Error("ComfyUI did not return a prompt_id");
 
-  // Poll history until the job completes or fails. Image generation can take minutes.
-  const deadline = Date.now() + config.strata.request_timeout_seconds * 1000;
-  let entry: ComfyHistoryEntry | undefined;
-  for (;;) {
-    if (options.signal?.aborted === true) throw new Error("image job aborted");
-    const historyResponse = await fetch(`${config.comfyui.url}/history/${encodeURIComponent(promptId)}`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (historyResponse.ok) {
-      const history = (await historyResponse.json()) as Record<string, ComfyHistoryEntry>;
-      entry = history[promptId];
-      if (entry !== undefined) {
-        const state = entry.status?.status_str;
-        if (state === "success" || entry.status?.completed === true) break;
-        if (state === "error") throw new Error("ComfyUI reported an execution error - check its log for details");
+  // Live step progress rides a side channel; /history below stays the completion
+  // source of truth so a dead WebSocket can never stall or fail the job.
+  const closeProgress = trackProgress(config.comfyui.url, promptId, `orchestrator-${jobId}`, options.onProgress);
+  try {
+    // Poll history until the job completes or fails. Image generation can take minutes.
+    const deadline = Date.now() + config.strata.request_timeout_seconds * 1000;
+    let entry: ComfyHistoryEntry | undefined;
+    for (;;) {
+      if (options.signal?.aborted === true) throw new Error("image job aborted");
+      const historyResponse = await fetch(`${config.comfyui.url}/history/${encodeURIComponent(promptId)}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (historyResponse.ok) {
+        const history = (await historyResponse.json()) as Record<string, ComfyHistoryEntry>;
+        entry = history[promptId];
+        if (entry !== undefined) {
+          const state = entry.status?.status_str;
+          if (state === "success" || entry.status?.completed === true) break;
+          if (state === "error") throw new Error("ComfyUI reported an execution error - check its log for details");
+        }
       }
+      if (Date.now() > deadline) throw new Error("ComfyUI job timed out");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
     }
-    if (Date.now() > deadline) throw new Error("ComfyUI job timed out");
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    return await collectOutputs(config, entry, jobId, rootDir);
+  } finally {
+    closeProgress();
   }
+}
 
+async function collectOutputs(config: OrchestratorConfig, entry: ComfyHistoryEntry | undefined, jobId: string, rootDir: string): Promise<ImageResult> {
   const images = entry?.outputs ? Object.values(entry.outputs).flatMap((output) => output.images ?? []) : [];
   if (images.length === 0) throw new Error("ComfyUI finished but produced no images");
 

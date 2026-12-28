@@ -204,6 +204,7 @@ export class JobPipeline {
         const imageResult = await runImageJob(this.config, workflow, imagePrompt, id, this.rootDir, {
           ...(inputImages.length > 0 ? { inputImages } : {}),
           signal: abort.signal,
+          onProgress: (progress) => this.bus.publish(id, { type: 'progress', ...progress }),
         });
         if (this.config.comfyui.free_after_job) await this.arbiter.freeComfyModels();
         if (this.isCancelled(id)) return;

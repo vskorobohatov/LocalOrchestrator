@@ -10,6 +10,13 @@ export interface ChatMessageProps {
   message: ChatMessageData;
 }
 
+function formatEta(seconds: number): string {
+  if (seconds < 60) return `${Math.max(1, Math.round(seconds))}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.round(seconds % 60);
+  return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
+}
+
 export function ChatMessage({ message }: ChatMessageProps) {
   const classes = ['lo-message', `lo-message--${message.role}`];
   if (message.state === 'failed') classes.push('lo-message--error');
@@ -67,6 +74,7 @@ export function ChatMessage({ message }: ChatMessageProps) {
           <div className="lo-message__progress-bar" style={{ width: `${progressPercent}%` }} />
           <span className="lo-message__progress-label">
             step {progress.value}/{progress.max}
+            {progress.etaSeconds !== undefined && progress.etaSeconds > 0 && <> · ≈{formatEta(progress.etaSeconds)} left</>}
           </span>
         </div>
       )}

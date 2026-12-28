@@ -25,5 +25,5 @@ export interface ChatMessageData {
   // client-only stream state
   streaming?: boolean;
   phase?: string;
-  progress?: { value: number; max: number; node?: string } | null;
+  progress?: { value: number; max: number; node?: string; etaSeconds?: number } | null;
 }

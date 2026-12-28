@@ -97,6 +97,9 @@ export function ChatViewPage() {
       let buffer = '';
       let rafPending = false;
       let finished = false;
+      // Rolling window of sampling-progress samples for the ETA estimate: the first
+      // steps run slower while models warm up, so the rate comes from recent samples.
+      const progressSamples: Array<{ t: number; value: number }> = [];
 
       const flush = (): void => {
         rafPending = false;
@@ -152,9 +155,21 @@ export function ChatViewPage() {
             buffer = '';
             dispatch(setText({ messageId, text: '' }));
             break;
-          case 'progress':
-            patch({ progress: { value: event.value, max: event.max, node: event.node } });
+          case 'progress': {
+            const now = Date.now();
+            progressSamples.push({ t: now, value: event.value });
+            if (progressSamples.length > 8) progressSamples.shift();
+            const first = progressSamples[0];
+            const latest = progressSamples[progressSamples.length - 1];
+            let etaSeconds: number | undefined;
+            if (first !== undefined && latest !== undefined && latest.value > first.value && latest.t - first.t >= 1000) {
+              const stepsPerSecond = (latest.value - first.value) / ((latest.t - first.t) / 1000);
+              const remaining = (event.max - event.value) / stepsPerSecond;
+              if (Number.isFinite(remaining) && remaining > 0) etaSeconds = Math.round(remaining);
+            }
+            patch({ progress: { value: event.value, max: event.max, node: event.node, ...(etaSeconds === undefined ? {} : { etaSeconds }) } });
             break;
+          }
           case 'done':
             finalize(() => patch(donePatch(event.job)));
             break;
