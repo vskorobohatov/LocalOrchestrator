@@ -111,3 +111,31 @@
     }
   }
 }
+.lo-settings-section {
+  &__stack {
+    flex-direction: column;
+    align-items: stretch;
+
+    .lo-button {
+      align-self: flex-start;
+    }
+  }
+
+  &__danger {
+    margin-top: var(--lo-space-4);
+    padding-top: var(--lo-space-4);
+    border-top: 1px solid color-mix(in srgb, var(--lo-err) 30%, var(--lo-border));
+    display: flex;
+    flex-direction: column;
+    gap: var(--lo-space-3);
+
+    h3 {
+      margin: 0;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--lo-err);
+    }
+  }
+}

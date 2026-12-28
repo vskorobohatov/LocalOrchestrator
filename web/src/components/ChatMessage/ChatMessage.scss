@@ -77,3 +77,111 @@
     max-width: 92%;
   }
 }
+.lo-message {
+  &--cancelled {
+    opacity: 0.75;
+  }
+
+  &__caret {
+    display: inline-block;
+    width: 2px;
+    height: 1em;
+    margin-left: 2px;
+    vertical-align: text-bottom;
+    background: currentColor;
+    animation: lo-caret-blink 1s steps(1) infinite;
+  }
+
+  &__attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lo-space-2);
+  }
+
+  &__attachment img {
+    width: 76px;
+    height: 76px;
+    object-fit: cover;
+    border-radius: var(--lo-radius-sm);
+    border: 1px solid color-mix(in srgb, var(--lo-accent-ink) 25%, transparent);
+    display: block;
+  }
+
+  &__assistant &__attachment,
+  &--assistant &__attachment img {
+    border-color: var(--lo-border);
+  }
+
+  &__progress {
+    position: relative;
+    height: 22px;
+    border-radius: 999px;
+    background: var(--lo-panel-3);
+    border: 1px solid var(--lo-border);
+    overflow: hidden;
+    min-width: 180px;
+  }
+
+  &__progress-bar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: linear-gradient(90deg, color-mix(in srgb, var(--lo-accent) 55%, transparent), var(--lo-accent));
+    transition: width 400ms var(--lo-ease);
+  }
+
+  &__progress-label {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--lo-font-mono);
+    font-size: 0.66rem;
+    color: var(--lo-text);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  }
+
+  &__error {
+    margin: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lo-space-2);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--lo-err);
+  }
+
+  &__cancelled-note {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--lo-space-2);
+    font-size: 0.75rem;
+    color: var(--lo-muted);
+  }
+
+  &__images a {
+    display: block;
+  }
+}
+
+@keyframes lo-caret-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lo-message__caret {
+    animation: none;
+  }
+
+  .lo-message__progress-bar {
+    transition: none;
+  }
+}

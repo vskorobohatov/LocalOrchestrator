@@ -1,114 +1,89 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import type { Conversation, ChatMessageData } from '../../types/conversation';
+import type { ChatMessageData, ConversationSummary } from '../../types/conversation';
 
+/**
+ * Conversations live on the server now; this slice is a read-through cache plus the
+ * live streaming state of the open conversation's messages (streaming/phase/progress
+ * fields are client-only and never persisted).
+ */
 interface ConversationsState {
-  items: Conversation[];
-  activeId: string | null;
+  items: ConversationSummary[];
+  loaded: boolean;
+  messages: ChatMessageData[];
+  /** Which conversation the cached messages belong to (null while loading/none). */
+  messagesFor: string | null;
 }
 
-const loadConversations = (): ConversationsState => {
-  try {
-    const stored = localStorage.getItem('lo_conversations');
-    if (stored !== null) {
-      const parsed = JSON.parse(stored) as Partial<ConversationsState>;
-      return { items: parsed.items ?? [], activeId: parsed.activeId ?? null };
-    }
-  } catch {
-    localStorage.removeItem('lo_conversations');
-  }
-  return { items: [], activeId: null };
-};
-
-const saveConversations = (state: ConversationsState): void => {
-  try {
-    localStorage.setItem('lo_conversations', JSON.stringify(state));
-  } catch {
-    // storage unavailable; state stays in memory
-  }
-};
-
-const initialState: ConversationsState = loadConversations();
+const initialState: ConversationsState = { items: [], loaded: false, messages: [], messagesFor: null };
 
 const conversationsSlice = createSlice({
   name: 'conversations',
   initialState,
   reducers: {
-    createConversation(state, action: PayloadAction<string>) {
-      const conversation: Conversation = {
-        id: action.payload,
-        title: 'New chat',
-        messages: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      state.items.unshift(conversation);
-      state.activeId = conversation.id;
-      saveConversations(state);
+    setList(state, action: PayloadAction<ConversationSummary[]>) {
+      state.items = action.payload;
+      state.loaded = true;
     },
-    setActiveConversation(state, action: PayloadAction<string | null>) {
-      state.activeId = action.payload;
-      saveConversations(state);
+    upsertConversation(state, action: PayloadAction<ConversationSummary>) {
+      const index = state.items.findIndex((c) => c.id === action.payload.id);
+      if (index === -1) state.items.unshift(action.payload);
+      else state.items[index] = action.payload;
     },
-    addMessage(state, action: PayloadAction<{ conversationId: string; message: ChatMessageData }>) {
-      const conversation = state.items.find((c) => c.id === action.payload.conversationId);
-      if (conversation === undefined) return;
-      conversation.messages.push(action.payload.message);
-      conversation.updatedAt = Date.now();
-      if (conversation.title === 'New chat' && action.payload.message.role === 'user') {
-        const text = (action.payload.message.text ?? '').trim();
-        if (text.length > 0) {
-          conversation.title = text.length > 48 ? `${text.slice(0, 48)}…` : text;
-        }
-      }
-      saveConversations(state);
-    },
-    updateMessage(
-      state,
-      action: PayloadAction<{ conversationId: string; messageId: string; updates: Partial<ChatMessageData> }>,
-    ) {
-      const conversation = state.items.find((c) => c.id === action.payload.conversationId);
-      if (conversation === undefined) return;
-      const message = conversation.messages.find((m) => m.id === action.payload.messageId);
-      if (message === undefined) return;
-      const updates = action.payload.updates as Record<string, unknown>;
-      const current = message as unknown as Record<string, unknown>;
-      const changed = Object.keys(updates).some((key) => current[key] !== updates[key]);
-      if (!changed) return;
-      Object.assign(message, action.payload.updates);
-      conversation.updatedAt = Date.now();
-      saveConversations(state);
-    },
-    deleteConversation(state, action: PayloadAction<string>) {
-      const index = state.items.findIndex((c) => c.id === action.payload);
-      if (index === -1) return;
-      state.items.splice(index, 1);
-      if (state.activeId === action.payload) {
-        state.activeId = state.items.length > 0 ? state.items[0].id : null;
-      }
-      saveConversations(state);
-    },
-    renameConversation(state, action: PayloadAction<{ id: string; title: string }>) {
+    patchConversationTitle(state, action: PayloadAction<{ id: string; title: string }>) {
       const conversation = state.items.find((c) => c.id === action.payload.id);
-      if (conversation === undefined) return;
-      conversation.title = action.payload.title;
-      conversation.updatedAt = Date.now();
-      saveConversations(state);
+      if (conversation !== undefined) conversation.title = action.payload.title;
     },
-    clearAllConversations(state) {
+    removeConversation(state, action: PayloadAction<string>) {
+      state.items = state.items.filter((c) => c.id !== action.payload);
+      if (state.messagesFor === action.payload) {
+        state.messages = [];
+        state.messagesFor = null;
+      }
+    },
+    setMessages(state, action: PayloadAction<{ conversationId: string; messages: ChatMessageData[] }>) {
+      state.messages = action.payload.messages;
+      state.messagesFor = action.payload.conversationId;
+    },
+    clearMessages(state) {
+      state.messages = [];
+      state.messagesFor = null;
+    },
+    appendMessage(state, action: PayloadAction<ChatMessageData>) {
+      state.messages.push(action.payload);
+    },
+    patchMessage(state, action: PayloadAction<{ messageId: string; updates: Partial<ChatMessageData> }>) {
+      const message = state.messages.find((m) => m.id === action.payload.messageId);
+      if (message === undefined) return;
+      Object.assign(message, action.payload.updates);
+    },
+    appendDelta(state, action: PayloadAction<{ messageId: string; text: string }>) {
+      const message = state.messages.find((m) => m.id === action.payload.messageId);
+      if (message !== undefined) message.text += action.payload.text;
+    },
+    setText(state, action: PayloadAction<{ messageId: string; text: string }>) {
+      const message = state.messages.find((m) => m.id === action.payload.messageId);
+      if (message !== undefined) message.text = action.payload.text;
+    },
+    clearAll(state) {
       state.items = [];
-      state.activeId = null;
-      saveConversations(state);
+      state.loaded = false;
+      state.messages = [];
+      state.messagesFor = null;
     },
   },
 });
 
 export const {
-  createConversation,
-  setActiveConversation,
-  addMessage,
-  updateMessage,
-  deleteConversation,
-  renameConversation,
-  clearAllConversations,
+  setList,
+  upsertConversation,
+  patchConversationTitle,
+  removeConversation,
+  setMessages,
+  clearMessages,
+  appendMessage,
+  patchMessage,
+  appendDelta,
+  setText,
+  clearAll,
 } = conversationsSlice.actions;
 export default conversationsSlice.reducer;

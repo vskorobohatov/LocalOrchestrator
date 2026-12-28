@@ -1,6 +1,5 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 import { defaultSettings, type AppSettings } from '../../types/settings';
-import { getStoredToken, storeToken, clearToken } from '../../api';
 
 const loadSettings = (): AppSettings => {
   let base = defaultSettings;
@@ -12,7 +11,7 @@ const loadSettings = (): AppSettings => {
   } catch {
     localStorage.removeItem('lo_settings');
   }
-  return { ...base, orchestratorApiKey: getStoredToken() ?? '' };
+  return base;
 };
 
 const saveSettings = (settings: AppSettings): void => {
@@ -29,17 +28,6 @@ const settingsSlice = createSlice({
   name: 'settings',
   initialState,
   reducers: {
-    setOrchestratorApiKey(state, action: PayloadAction<string>) {
-      state.orchestratorApiKey = action.payload;
-      if (action.payload.length > 0) storeToken(action.payload);
-      else clearToken();
-      saveSettings(state);
-    },
-    clearOrchestratorApiKey(state) {
-      state.orchestratorApiKey = '';
-      clearToken();
-      saveSettings(state);
-    },
     setStrataApiUrl(state, action: PayloadAction<string>) {
       state.strataApiUrl = action.payload;
       saveSettings(state);
@@ -58,18 +46,10 @@ const settingsSlice = createSlice({
       } catch {
         // storage unavailable
       }
-      clearToken();
       return defaultSettings;
     },
   },
 });
 
-export const {
-  setOrchestratorApiKey,
-  clearOrchestratorApiKey,
-  setStrataApiUrl,
-  setStrataApiKey,
-  setOpenOnStartup,
-  resetSettings,
-} = settingsSlice.actions;
+export const { setStrataApiUrl, setStrataApiKey, setOpenOnStartup, resetSettings } = settingsSlice.actions;
 export default settingsSlice.reducer;

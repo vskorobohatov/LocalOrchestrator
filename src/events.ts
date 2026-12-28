@@ -6,6 +6,8 @@ export type JobEvent =
   | { type: "state"; job: Job }
   /** An appended chunk of the streaming text answer. */
   | { type: "delta"; text: string }
+  /** Full text accumulated so far - sent once on stream connect; clients REPLACE their text. */
+  | { type: "snapshot"; text: string }
   /** Discard accumulated text (the escalation re-run starts from scratch). */
   | { type: "reset" }
   /** ComfyUI sampling progress (KSampler steps). */

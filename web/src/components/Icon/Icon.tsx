@@ -8,6 +8,7 @@ export type IconName =
   | 'sliders'
   | 'plug'
   | 'send'
+  | 'stop'
   | 'trash'
   | 'pencil'
   | 'check'
@@ -18,7 +19,12 @@ export type IconName =
   | 'panel'
   | 'arrow-down'
   | 'alert'
-  | 'sparkle';
+  | 'sparkle'
+  | 'paperclip'
+  | 'user'
+  | 'logout'
+  | 'copy'
+  | 'refresh';
 
 const PATHS: Record<IconName, ReactNode> = {
   bolt: <path d="M13 2 3 14h7l-1 8 11-13h-8l1-7z" />,
@@ -27,6 +33,7 @@ const PATHS: Record<IconName, ReactNode> = {
   sliders: <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />,
   plug: <path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0V7zM12 17v5" />,
   send: <path d="M12 19V5M5 12l7-7 7 7" />,
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
   trash: (
     <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" />
   ),
@@ -60,6 +67,21 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   sparkle: <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />,
+  paperclip: <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />,
+  user: (
+    <>
+      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+      <circle cx="12" cy="7" r="4" />
+    </>
+  ),
+  logout: <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />,
+  copy: (
+    <>
+      <rect x="9" y="9" width="13" height="13" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </>
+  ),
+  refresh: <path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />,
 };
 
 export interface IconProps {

@@ -289,3 +289,207 @@
     }
   }
 }
+.lo-chatview {
+  &__loading {
+    margin: auto;
+    padding: var(--lo-space-6);
+    display: flex;
+    color: var(--lo-muted);
+  }
+
+  &__load-error {
+    margin: auto;
+    padding: var(--lo-space-5);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--lo-space-3);
+    color: var(--lo-err);
+    font-size: 0.875rem;
+    text-align: center;
+  }
+
+  &__drop {
+    position: absolute;
+    inset: var(--lo-space-3);
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--lo-space-2);
+    background: color-mix(in srgb, var(--lo-bg) 70%, transparent);
+    backdrop-filter: blur(2px);
+    border: 2px dashed color-mix(in srgb, var(--lo-accent) 60%, transparent);
+    border-radius: var(--lo-radius-lg);
+    color: var(--lo-accent-strong);
+    font-size: 0.875rem;
+    font-weight: 600;
+    pointer-events: none;
+    animation: lo-fade 140ms ease;
+  }
+
+  &__send-error {
+    max-width: 860px;
+    margin: 0 auto var(--lo-space-2);
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lo-space-2);
+    padding: 8px 10px;
+    background: color-mix(in srgb, var(--lo-err) 10%, var(--lo-panel));
+    border: 1px solid color-mix(in srgb, var(--lo-err) 40%, transparent);
+    border-radius: var(--lo-radius-sm);
+    color: var(--lo-err);
+    font-size: 0.8125rem;
+    line-height: 1.4;
+
+    span {
+      flex: 1;
+      min-width: 0;
+    }
+
+    button {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 4px;
+
+      &:focus-visible {
+        outline: none;
+        box-shadow: var(--lo-ring);
+      }
+    }
+  }
+
+  &__chips {
+    max-width: 860px;
+    margin: 0 auto var(--lo-space-3);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lo-space-3);
+    padding-top: var(--lo-space-1);
+  }
+
+  &__chip {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    flex-shrink: 0;
+
+    img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: var(--lo-radius-sm);
+      border: 1px solid var(--lo-border-strong);
+      display: block;
+    }
+
+    &--error img {
+      border-color: var(--lo-err);
+      opacity: 0.55;
+    }
+  }
+
+  &__chip-status {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--lo-radius-sm);
+    background: color-mix(in srgb, var(--lo-bg) 40%, transparent);
+    color: var(--lo-text);
+  }
+
+  &__chip-retry {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--lo-radius-sm);
+    background: color-mix(in srgb, var(--lo-bg) 40%, transparent);
+    color: var(--lo-err);
+    cursor: pointer;
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--lo-ring);
+    }
+  }
+
+  &__chip-remove {
+    position: absolute;
+    top: -7px;
+    right: -7px;
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    border: 1px solid var(--lo-border-strong);
+    background: var(--lo-panel-3);
+    color: var(--lo-muted);
+    cursor: pointer;
+    transition:
+      color var(--lo-dur) var(--lo-ease),
+      border-color var(--lo-dur) var(--lo-ease);
+
+    &:hover {
+      color: var(--lo-err);
+      border-color: color-mix(in srgb, var(--lo-err) 50%, transparent);
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--lo-ring);
+    }
+  }
+
+  &__attach {
+    width: 40px;
+    height: 40px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: var(--lo-radius);
+    background: transparent;
+    color: var(--lo-muted);
+    cursor: pointer;
+    transition:
+      color var(--lo-dur) var(--lo-ease),
+      background var(--lo-dur) var(--lo-ease);
+
+    &:hover:not(:disabled) {
+      color: var(--lo-text);
+      background: var(--lo-panel-3);
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--lo-ring);
+    }
+  }
+
+  &__send--stop {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--lo-err) 88%, #ffd9d2), var(--lo-err));
+    color: #2a0e08;
+
+    &:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+  }
+}

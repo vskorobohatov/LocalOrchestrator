@@ -391,3 +391,58 @@
     animation: lo-fade 160ms ease;
   }
 }
+.lo-sidebar__account {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lo-space-2);
+  padding: var(--lo-space-2) var(--lo-space-3);
+  border-top: 1px solid var(--lo-border);
+}
+
+.lo-sidebar__account-name {
+  display: flex;
+  align-items: center;
+  gap: var(--lo-space-2);
+  min-width: 0;
+  color: var(--lo-muted);
+  font-size: 0.8125rem;
+
+  > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.lo-sidebar__account-signout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--lo-muted);
+  cursor: pointer;
+  transition:
+    color var(--lo-dur) var(--lo-ease),
+    background var(--lo-dur) var(--lo-ease);
+
+  &:hover {
+    color: var(--lo-err);
+    background: color-mix(in srgb, var(--lo-err) 10%, transparent);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--lo-ring);
+  }
+}
+
+.lo-sidebar--collapsed .lo-sidebar__account {
+  justify-content: center;
+  padding-inline: var(--lo-space-2);
+}

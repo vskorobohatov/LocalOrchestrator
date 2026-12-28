@@ -1,4 +1,4 @@
-.lo-welcome {
+.lo-auth {
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -19,6 +19,13 @@
     gap: var(--lo-space-4);
     box-shadow: var(--lo-shadow-2);
     animation: lo-rise 360ms var(--lo-ease) both;
+
+    &--center {
+      align-items: center;
+      justify-content: center;
+      color: var(--lo-muted);
+      font-size: 0.875rem;
+    }
   }
 
   &__logo {
@@ -85,6 +92,83 @@
     }
   }
 
+  &__tabs {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    background: var(--lo-panel-2);
+    border: 1px solid var(--lo-border);
+    border-radius: var(--lo-radius-sm);
+  }
+
+  &__tab {
+    flex: 1;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--lo-muted);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background var(--lo-dur) var(--lo-ease),
+      color var(--lo-dur) var(--lo-ease);
+
+    &:hover {
+      color: var(--lo-text);
+    }
+
+    &--active {
+      background: color-mix(in srgb, var(--lo-accent) 15%, transparent);
+      color: var(--lo-accent-strong);
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--lo-ring);
+    }
+  }
+
+  &__stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lo-space-2);
+  }
+
+  &__label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--lo-muted);
+  }
+
+  &__input {
+    background: var(--lo-panel-2);
+    border: 1px solid var(--lo-border);
+    color: var(--lo-text);
+    border-radius: var(--lo-radius-sm);
+    padding: 11px 12px;
+    font: inherit;
+    font-size: 0.9375rem;
+    width: 100%;
+    transition:
+      border-color var(--lo-dur) var(--lo-ease),
+      box-shadow var(--lo-dur) var(--lo-ease);
+
+    &::placeholder {
+      color: var(--lo-faint);
+    }
+
+    &:focus {
+      outline: none;
+      border-color: var(--lo-accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--lo-accent) 18%, transparent);
+    }
+  }
+
   &__field {
     display: flex;
     align-items: center;
@@ -136,6 +220,28 @@
         color: var(--lo-text);
         background: var(--lo-panel-3);
       }
+    }
+  }
+
+  &__link {
+    align-self: center;
+    border: 0;
+    background: transparent;
+    color: var(--lo-faint);
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+
+    &:hover {
+      color: var(--lo-muted);
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--lo-ring);
+      border-radius: 4px;
     }
   }
 

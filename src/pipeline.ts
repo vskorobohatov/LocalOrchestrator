@@ -103,9 +103,9 @@ export class JobPipeline {
           if (!this.isCancelled(id)) {
             const message = error instanceof Error ? error.message : String(error);
             this.store.update(id, { state: "failed", phase: "failed", error: message, finishedAt: Date.now() });
-            this.bus.publish(id, { type: "error", message });
             const failedJob = this.store.get(id);
             if (failedJob !== undefined) this.settleMessage(failedJob, { state: "failed", error: message });
+            this.bus.publish(id, { type: "error", message });
           }
         } finally {
           this.active = null;
@@ -166,9 +166,11 @@ export class JobPipeline {
           // by a completion that raced ahead of the abort.
           if (this.isCancelled(id)) return;
           mark({ state: "done", phase: "done", tool: "text", model: answer.model, escalated, resultText: answer.text, finishedAt: Date.now() });
+          // Settle the message BEFORE announcing: clients react to the event by reading
+          // the conversation, and must never see the pre-settlement state.
+          this.settleMessage(job, { text: answer.text, state: "done" });
           const final = this.store.get(id);
           if (final !== undefined) this.bus.publish(id, { type: "done", job: final });
-          this.settleMessage(job, { text: answer.text, state: "done" });
         };
 
         if (result.toolCall === undefined) {
@@ -206,18 +208,18 @@ export class JobPipeline {
         if (this.config.comfyui.free_after_job) await this.arbiter.freeComfyModels();
         if (this.isCancelled(id)) return;
         mark({ state: "done", phase: "done", resultImages: imageResult.images, finishedAt: Date.now() });
-        const final = this.store.get(id);
-        if (final !== undefined) this.bus.publish(id, { type: "done", job: final });
         // Any text the model streamed before calling the tool is kept as a preamble.
         this.settleMessage(job, { text: result.text, images: imageResult.images, state: "done" });
+        const final = this.store.get(id);
+        if (final !== undefined) this.bus.publish(id, { type: "done", job: final });
       });
     } finally {
       clearInterval(cancelWatcher);
       // Cancelled jobs are announced exactly once, here - whether they unwound
       // through an abort or returned early at a checkpoint.
       if (this.isCancelled(id)) {
-        this.bus.publish(id, { type: "cancelled" });
         this.settleMessage(job, { state: "cancelled" });
+        this.bus.publish(id, { type: "cancelled" });
       }
     }
   }

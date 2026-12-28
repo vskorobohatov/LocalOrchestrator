@@ -388,10 +388,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       reply.raw.end();
     };
     // Snapshot first: a client connecting mid-job syncs without a second round trip.
+    // "snapshot" (not "delta") so reconnecting clients replace instead of duplicate text.
     write({ type: "state", job });
     const snapshot = bus.subscribeWithSnapshot(id, write);
     unsubscribe = snapshot.unsubscribe;
-    if (snapshot.accumulated.length > 0) write({ type: "delta", text: snapshot.accumulated });
+    if (snapshot.accumulated.length > 0) write({ type: "snapshot", text: snapshot.accumulated });
     // Already-finished jobs close immediately with their terminal event.
     if (job.state === "done") {
       write({ type: "done", job });
@@ -449,6 +450,21 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return reply.code(400).send({ error: "title must be a non-empty string" });
     }
     return { conversation: conversations.getConversation(id) };
+  });
+
+  app.post("/api/conversations/:id/messages", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const conversation = conversations.getConversation(id);
+    if (conversation === undefined || !ownsConversation(request, conversation)) {
+      return reply.code(404).send({ error: "conversation not found" });
+    }
+    const body = request.body as { role?: unknown; text?: unknown } | undefined;
+    const role = body?.role === "user" || body?.role === "assistant" ? body.role : undefined;
+    if (role === undefined || typeof body?.text !== "string") {
+      return reply.code(400).send({ error: "role must be user|assistant and text a string" });
+    }
+    const message = conversations.addMessage(id, role, body.text.slice(0, 32_000));
+    return reply.code(201).send({ message });
   });
 
   app.delete("/api/conversations/:id", async (request, reply) => {

@@ -1,10 +1,12 @@
 import { configureStore, combineReducers } from '@reduxjs/toolkit';
 import settingsReducer from './slices/settingsSlice';
+import authReducer from './slices/authSlice';
 import conversationsReducer from './slices/conversationsSlice';
 import uiReducer from './slices/uiSlice';
 
 const rootReducer = combineReducers({
   settings: settingsReducer,
+  auth: authReducer,
   conversations: conversationsReducer,
   ui: uiReducer,
 });

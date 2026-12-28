@@ -4,8 +4,9 @@ import { useSelector, useDispatch } from 'react-redux';
 import type { RootState, AppDispatch } from '../../store';
 import { setNavOpen, setSidebarCollapsed } from '../../store/slices/uiSlice';
 import { useConversations } from '../../hooks/useConversations';
+import { useAuth } from '../../hooks/useAuth';
 import { Icon } from '../Icon/Icon';
-import type { Conversation } from '../../types/conversation';
+import type { ConversationSummary } from '../../types/conversation';
 import './Sidebar.scss';
 
 const DAY_MS = 86_400_000;
@@ -20,7 +21,7 @@ function groupLabel(timestamp: number): string {
 }
 
 interface ConversationRowProps {
-  conversation: Conversation;
+  conversation: ConversationSummary;
   active: boolean;
   onRename: (title: string) => void;
   onDelete: () => void;
@@ -128,7 +129,9 @@ export function Sidebar() {
   const location = useLocation();
   const sidebarCollapsed = useSelector((state: RootState) => state.ui.sidebarCollapsed);
   const navOpen = useSelector((state: RootState) => state.ui.navOpen);
-  const { conversations, renameConversation, deleteConversation } = useConversations();
+  const conversationsState = useSelector((state: RootState) => state.conversations);
+  const { auth, signOutUser } = useAuth();
+  const { loadList, rename, remove } = useConversations();
 
   useEffect(() => {
     dispatch(setNavOpen(false));
@@ -143,9 +146,14 @@ export function Sidebar() {
     return () => window.removeEventListener('keydown', onKey);
   }, [dispatch, navOpen]);
 
+  // The list is server-owned; refresh it whenever the sidebar mounts (and after auth).
+  useEffect(() => {
+    if (!conversationsState.loaded) void loadList().catch(() => {});
+  }, [conversationsState.loaded, loadList]);
+
   const groups = useMemo(() => {
-    const sorted = [...conversations.items].sort((a, b) => b.updatedAt - a.updatedAt);
-    const result: { label: string; items: Conversation[] }[] = [];
+    const sorted = [...conversationsState.items].sort((a, b) => b.updatedAt - a.updatedAt);
+    const result: { label: string; items: ConversationSummary[] }[] = [];
     for (const item of sorted) {
       const label = groupLabel(item.updatedAt);
       const last = result[result.length - 1];
@@ -153,7 +161,7 @@ export function Sidebar() {
       else result.push({ label, items: [item] });
     }
     return result;
-  }, [conversations.items]);
+  }, [conversationsState.items]);
 
   const activeId = location.pathname.split('/')[2] ?? null;
   const isDraftActive = location.pathname === '/chats/new';
@@ -199,8 +207,8 @@ export function Sidebar() {
                     key={conv.id}
                     conversation={conv}
                     active={conv.id === activeId}
-                    onRename={(title) => renameConversation(conv.id, title)}
-                    onDelete={() => deleteConversation(conv.id)}
+                    onRename={(title) => void rename(conv.id, title).catch(() => {})}
+                    onDelete={() => void remove(conv.id).catch(() => {})}
                   />
                 ))}
               </div>
@@ -232,6 +240,23 @@ export function Sidebar() {
             <Icon name="panel" size={16} />
             <span className="lo-sidebar__label">Collapse</span>
           </button>
+          {auth.user !== null && (
+            <div className="lo-sidebar__account">
+              <span className="lo-sidebar__account-name" title={auth.user.username}>
+                <Icon name="user" size={15} />
+                <span className="lo-sidebar__label">{auth.user.username}</span>
+              </span>
+              <button
+                type="button"
+                className="lo-sidebar__account-signout"
+                onClick={() => void signOutUser()}
+                aria-label="Sign out"
+                title="Sign out"
+              >
+                <Icon name="logout" size={15} />
+              </button>
+            </div>
+          )}
         </nav>
       </aside>
 
