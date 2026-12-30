@@ -7,7 +7,7 @@ import type { VramArbiter } from "./vram/arbiter.js";
 import type { JobEventBus } from "./events.js";
 import type { InstructionSet } from "./instructions.js";
 import { buildSystemPrompt, buildTools, workflowForToolName } from "./router/index.js";
-import { runChatCompletion, type ChatMessage, type ChatResult, type ContentPart } from "./tools/llm.js";
+import { runChatCompletion, type ChatLogger, type ChatMessage, type ChatResult, type ContentPart } from "./tools/llm.js";
 import { loadWorkflows, runImageJob, workflowNames, type WorkflowTemplate } from "./tools/image.js";
 
 /** Mime types for generated image artifacts. */
@@ -46,6 +46,7 @@ export class JobPipeline {
     private readonly conversations: ConversationStore,
     private readonly bus: JobEventBus,
     private readonly instructions: InstructionSet,
+    private readonly logger?: ChatLogger,
   ) {
     this.workflows = loadWorkflows(path.join(rootDir, "workflows"));
   }
@@ -106,9 +107,23 @@ export class JobPipeline {
           // failures are handled here.
           if (!this.isCancelled(id)) {
             const message = error instanceof Error ? error.message : String(error);
+            const failed = this.store.get(id);
+            this.logger?.error(
+              {
+                jobId: id,
+                conversationId: failed?.conversationId,
+                ownerId: failed?.ownerId,
+                phase: failed?.phase,
+                model: failed?.model,
+                workflow: failed?.workflow,
+                prompt: (failed?.prompt ?? "").slice(0, 200),
+                attachments: failed?.attachments?.length ?? 0,
+                err: error instanceof Error ? error.stack ?? error.message : String(error),
+              },
+              "job failed",
+            );
             this.store.update(id, { state: "failed", phase: "failed", error: message, finishedAt: Date.now() });
-            const failedJob = this.store.get(id);
-            if (failedJob !== undefined) this.settleMessage(failedJob, { state: "failed", error: message });
+            if (failed !== undefined) this.settleMessage(failed, { state: "failed", error: message });
             this.bus.publish(id, { type: "error", message });
           }
         } finally {
@@ -249,6 +264,7 @@ export class JobPipeline {
       signal: options.abort.signal,
       onDelta: (chunk) => this.bus.publish(id, { type: "delta", text: chunk }),
       onReasoningDelta: (chunk) => this.bus.publish(id, { type: "reasoning_delta", text: chunk }),
+      logger: this.logger,
     });
   }
 
@@ -270,6 +286,8 @@ export class JobPipeline {
    * history (text for every retained message; attachments and generated images only
    * for the most recent turns, because re-sending every historical image would explode
    * the context), then the current message with its attachments as vision parts.
+   * Replayed generated images travel in a synthetic user message - the backend only
+   * accepts image content on user/tool messages.
    * Finally the whole prompt is compacted to fit the configured token budget: oldest
    * history drops first, then image parts are shed (newest kept).
    */
@@ -312,12 +330,18 @@ export class JobPipeline {
         if (message.role === "assistant") {
           if (message.text.trim().length === 0 && message.images === undefined) continue;
           const text = message.text.trim().length > 0 ? message.text : "(generated an image in response to the user)";
-          if (generatedTurns.has(message.id) && message.images !== undefined && message.images.length > 0) {
-            const parts: ContentPart[] = [{ type: "text", text }];
-            for (const part of await this.generatedImageParts(message.images)) parts.push(part);
-            messages.push({ role: "assistant", content: parts });
-          } else {
-            messages.push({ role: "assistant", content: text });
+          const imageParts =
+            generatedTurns.has(message.id) && message.images !== undefined && message.images.length > 0
+              ? await this.generatedImageParts(message.images)
+              : [];
+          messages.push({ role: "assistant", content: text });
+          // The backend only accepts image content on user/tool messages, so a replayed
+          // generated image rides in a synthetic user message right after the assistant turn.
+          if (imageParts.length > 0) {
+            messages.push({
+              role: "user",
+              content: [{ type: "text", text: "(image the assistant generated in response to the user)" }, ...imageParts],
+            });
           }
           continue;
         }

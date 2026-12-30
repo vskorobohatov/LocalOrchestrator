@@ -70,7 +70,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const conversations = new ConversationStore(path.join(rootDir, "data"));
   const bus = new JobEventBus();
   const instructions = loadInstructions(path.join(rootDir, config.router.instructions_dir));
-  const pipeline = new JobPipeline(config, store, arbiter, rootDir, conversations, bus, instructions);
+  const pipeline = new JobPipeline(config, store, arbiter, rootDir, conversations, bus, instructions, app.log);
   const authLimiter = new RateLimiter(10, 15 * 60_000);
   const sessionTtlMs = config.auth.session_days * 86_400_000;
 

@@ -29,12 +29,35 @@ export interface ChatResult {
   toolCall?: ToolCall;
 }
 
+/** Minimal pino-compatible logger surface used by the chat client. */
+export interface ChatLogger {
+  warn: (obj: Record<string, unknown>, msg: string) => void;
+  error: (obj: Record<string, unknown>, msg: string) => void;
+}
+
 export interface ChatOptions {
   messages: ChatMessage[];
   tools?: Array<Record<string, unknown>>;
   onDelta?: (chunk: string) => void;
   onReasoningDelta?: (chunk: string) => void;
   signal?: AbortSignal;
+  logger?: ChatLogger;
+}
+
+/**
+ * Per-message shape summary for error logs: role, content kind and sizes - never
+ * the payload itself, so base64 images stay out of the logs.
+ */
+function summarizeMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
+  return messages.map((message) => {
+    if (typeof message.content === "string") {
+      return { role: message.role, content: "text", chars: message.content.length };
+    }
+    return {
+      role: message.role,
+      parts: message.content.map((part) => (part.type === "text" ? `text(${part.text.length})` : "image")),
+    };
+  });
 }
 
 interface ToolCallFragment {
@@ -171,13 +194,27 @@ export async function runChatCompletion(config: OrchestratorConfig, options: Cha
 
     let response = await post();
     if (!response.ok && withTools && response.status >= 400 && response.status < 500) {
-      await response.text().catch(() => "");
+      const firstBody = await response.text().catch(() => "");
+      options.logger?.warn(
+        { status: response.status, model, body: firstBody.slice(0, 300) },
+        "strata rejected the tools payload; retrying without tools",
+      );
       delete requestBody.tools;
       delete requestBody.tool_choice;
       response = await post();
     }
     if (!response.ok) {
       const body = await response.text().catch(() => "");
+      options.logger?.error(
+        {
+          status: response.status,
+          model,
+          tools: withTools,
+          messages: summarizeMessages(options.messages),
+          body: body.slice(0, 500),
+        },
+        "strata chat request rejected",
+      );
       throw new Error(`strata chat failed (${response.status}): ${body.slice(0, 300)}`);
     }
 
