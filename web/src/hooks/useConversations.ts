@@ -24,7 +24,6 @@ export function useConversations() {
   const open = useCallback(
     async (conversationId: string): Promise<ChatMessageData[]> => {
       const { conversation, messages } = await api.getConversation(conversationId);
-      // Keep the sidebar/header title fresh even when the list cache is stale.
       dispatch(upsertConversation(conversation));
       dispatch(setMessages({ conversationId, messages: messages as ChatMessageData[] }));
       return messages as ChatMessageData[];

@@ -20,7 +20,6 @@ function IndexRedirect() {
   const conversations = useSelector((state: RootState) => state.conversations);
   const { loadList } = useConversations();
 
-  // The list is server-owned now: wait for it so "last chat" survives a cold start.
   useEffect(() => {
     if (!conversations.loaded) void loadList().catch(() => {});
   }, [conversations.loaded, loadList]);

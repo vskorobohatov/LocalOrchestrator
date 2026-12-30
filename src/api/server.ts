@@ -16,9 +16,7 @@ import { JobPipeline } from "../pipeline.js";
 
 declare module "fastify" {
   interface FastifyRequest {
-    /** Set when the request authenticated with a user session token. */
     authUser?: { userId: string; username: string };
-    /** Set when the request authenticated with the operator (admin) token. */
     isAdmin?: boolean;
   }
 }
@@ -35,13 +33,13 @@ function bearerToken(header: string | undefined): string {
   return header !== undefined && header.startsWith("Bearer ") ? header.slice(7) : "";
 }
 
-/** Row-level isolation: users only ever touch their own conversations. */
+/** Row-level isolation: users only access their own conversations. */
 function ownsConversation(request: FastifyRequest, conversation: Conversation): boolean {
   if (request.isAdmin === true) return true;
   return request.authUser !== undefined && conversation.ownerId === request.authUser.userId;
 }
 
-/** Jobs of users are private; legacy admin jobs (no owner) are visible to admins only. */
+/** Jobs are private to their owner; admins see all jobs. */
 function canAccessJob(request: FastifyRequest, job: { ownerId?: string }): boolean {
   if (request.isAdmin === true) return true;
   return request.authUser !== undefined && job.ownerId === request.authUser.userId;
@@ -73,39 +71,22 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const bus = new JobEventBus();
   const instructions = loadInstructions(path.join(rootDir, config.router.instructions_dir));
   const pipeline = new JobPipeline(config, store, arbiter, rootDir, conversations, bus, instructions);
-  // Auth brute-force guard: the GUI is reachable through a public tunnel, so the
-  // credential entry points get a fixed-window per-IP limit.
   const authLimiter = new RateLimiter(10, 15 * 60_000);
   const sessionTtlMs = config.auth.session_days * 86_400_000;
 
-  // Image uploads arrive as raw bytes: whitelisted image content types are parsed
-  // straight into Buffers instead of forcing a JSON/multipart envelope on clients.
   app.addContentTypeParser(Object.keys(UPLOAD_MIMES), { parseAs: "buffer" }, (_request, body, done) => {
     done(null, body);
   });
 
-  // ---- auth -----------------------------------------------------------------
-  // Two accepted credentials: the orchestrator's own GUI token (ORCH_AUTH_TOKEN, injected
-  // by RC from the card's gui_token secret field) and the RemoteControl break-glass token
-  // (config.rc.token). The fallback exists because both tokens are 64-hex strings shown in
-  // different dashboards - accepting either removes the "I copied the wrong token" trap.
   app.addHook("onRequest", async (request, reply) => {
     const url = request.url.split("?")[0] ?? "";
-    // /gui/ with a trailing slash would break the GUI's relative API calls (they
-    // would resolve against /gui/ instead of the service root); normalize it away.
-    // "../gui" is relative on purpose: it resolves correctly both for direct access
-    // (http://127.0.0.1:8094/gui/ -> /gui) and behind nginx, where the browser sits
-    // at /apps/orchestrator/gui/ and an absolute path would escape the prefix.
     if (url === "/gui/") return reply.redirect("../gui", 301);
-    // unlock is the app's entry point - by definition it carries no credential yet.
     if (url === "/health" || url === "/" || url.startsWith("/gui") || !url.startsWith("/api/") || url === "/api/auth/unlock") return;
     const token = bearerToken(request.headers.authorization);
-    // Operator token: full access (GUI bootstrap, automation, RC break-glass parity).
     if (token.length > 0 && (safeEqual(token, config.auth_token) || safeEqual(token, config.rc.token))) {
       request.isAdmin = true;
       return;
     }
-    // User session token: scoped access to that user's own data.
     const session = users.resolveSession(token);
     if (session !== undefined) {
       request.authUser = session;
@@ -114,13 +95,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return reply.code(401).send({ error: "unauthorized" });
   });
 
-  // ---- health & state --------------------------------------------------------
   app.get("/health", async () => ({ ok: true }));
 
   app.get("/api/state", async () => {
-    // Reconcile with RC first so the header reflects reality even when the user
-    // started a model manually from the dashboard. Best effort: a stale owner is
-    // better than a failed state poll while RC is restarting.
     await arbiter.reconcile().catch(() => {});
     return {
       owner: arbiter.currentOwner,
@@ -136,11 +113,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     };
   });
 
-  // ---- auth: two-step access ----------------------------------------------------
-  // Step 1: the operator token unlocks the app (POST /api/auth/unlock, the only
-  // unauthenticated endpoint). Step 2: users identify themselves with username/password;
-  // login and register additionally require the operator token, so no account can be
-  // reached or created without it. Day-to-day API calls then use the session token.
   app.post("/api/auth/unlock", async (request, reply) => {
     const key = `unlock:${request.ip}`;
     if (!authLimiter.allow(key)) return reply.code(429).send({ error: "too many attempts - try again later" });
@@ -154,14 +126,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return {
       ok: true,
       users_exist: userCount > 0,
-      // The first account can always be created, even with registration closed:
-      // a fresh install must be able to bootstrap without operator guesswork.
       allow_registration: config.auth.allow_registration || userCount === 0,
     };
   });
 
   app.post("/api/auth/register", async (request, reply) => {
-    // The auth hook already required the operator token for this route.
     const key = `register:${request.ip}`;
     if (!authLimiter.allow(key)) return reply.code(429).send({ error: "too many attempts - try again later" });
     const userCount = users.countUsers();
@@ -181,7 +150,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     try {
       user = users.createUser(username, await hashPassword(password));
     } catch {
-      // UNIQUE constraint: a concurrent registration with the same name won the race.
       user = undefined;
     }
     if (user === undefined) {
@@ -199,7 +167,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const username = typeof body?.username === "string" ? body.username.trim().toLowerCase() : "";
     const password = typeof body?.password === "string" ? body.password : "";
     const user = users.findByUsername(username);
-    // One generic error for unknown user and wrong password - no account enumeration.
     if (user === undefined || !(await verifyPassword(password, user.passwordHash))) {
       return reply.code(401).send({ error: "invalid username or password" });
     }
@@ -232,7 +199,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return reply.code(400).send({ error: `password must be at least ${config.auth.min_password_length} characters` });
     }
     users.updatePassword(user.id, await hashPassword(next));
-    // Keep the presenting device logged in; drop every other session of the user.
     users.deleteOtherSessions(user.id, bearerToken(request.headers.authorization));
     return { ok: true };
   });
@@ -245,15 +211,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (user === undefined || !(await verifyPassword(password, user.passwordHash))) {
       return reply.code(401).send({ error: "password is incorrect" });
     }
-    // Conversations, messages and upload files go with the account.
     conversations.deleteForUser(user.id);
     users.deleteUser(user.id);
     return { ok: true };
   });
 
-  // ---- jobs -------------------------------------------------------------------
-  // A job is either conversation-bound (the GUI chat: messages are recorded, the model
-  // receives history + attachments) or standalone (prompt-only API/automation calls).
   app.post("/api/jobs", async (request, reply) => {
     const body = request.body as { prompt?: unknown; conversation_id?: unknown; attachments?: unknown } | undefined;
     const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
@@ -261,7 +223,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       return reply.code(400).send({ error: "prompt must be at most 8000 characters" });
     }
 
-    // Attachments must exist and belong to the requester (admins may reference anyone's).
     const rawIds = Array.isArray(body?.attachments) ? body.attachments : [];
     if (rawIds.length > config.uploads.max_attachments) {
       return reply.code(400).send({ error: `at most ${config.uploads.max_attachments} attachments per message` });
@@ -294,7 +255,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     if (conversation !== undefined) {
       const userMessage = conversations.addMessage(conversation.id, "user", prompt, { attachments });
       userMessageId = userMessage.id;
-      // First real message titles the chat (mirrors the old client-side behaviour, now cross-device).
       if (conversation.title === "New chat" && prompt.length > 0) {
         conversations.renameConversation(conversation.id, prompt.length > 48 ? `${prompt.slice(0, 48)}…` : prompt);
       }
@@ -306,8 +266,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       ...(conversation === undefined ? {} : { conversationId: conversation.id, userMessageId }),
       ...(attachments.length === 0 ? {} : { attachments }),
     });
-    // The assistant message is created synchronously right after submit: the pipeline
-    // cannot reach it before this handler finishes (its first step is a network await).
     let assistantMessageId: string | undefined;
     if (conversation !== undefined) {
       const assistantMessage = conversations.addMessage(conversation.id, "assistant", "", { jobId: job.id, state: "pending" });
@@ -346,12 +304,10 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  // ---- artifacts ---------------------------------------------------------------
   app.get("/api/jobs/:id/artifacts/:file", async (request, reply) => {
     const { id, file } = request.params as { id: string; file: string };
     const job = store.get(id);
     if (job === undefined || !canAccessJob(request, job)) return reply.code(404).send({ error: "artifact not found" });
-    // Path-traversal guard: the artifact name must stay inside its job directory.
     const safeName = path.basename(file);
     const filePath = path.join(rootDir, config.results_dir, id, safeName);
     if (!filePath.startsWith(path.resolve(rootDir, config.results_dir)) || !existsSync(filePath) || !statSync(filePath).isFile()) {
@@ -361,9 +317,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return reply.type(MIME[ext] ?? "application/octet-stream").send(createReadStream(filePath));
   });
 
-  // ---- job event stream (SSE) -------------------------------------------------------
-  // EventSource cannot send an Authorization header, so the GUI reads this stream via
-  // fetch + ReadableStream; on the wire it is plain SSE over the hijacked reply.
   app.get("/api/jobs/:id/stream", async (request, reply) => {
     const { id } = request.params as { id: string };
     const job = store.get(id);
@@ -374,7 +327,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
-      // nginx buffers proxied responses by default - this header opts this route out.
       "X-Accel-Buffering": "no",
     });
     const write = (event: unknown): void => {
@@ -387,14 +339,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       unsubscribe();
       reply.raw.end();
     };
-    // Snapshot first: a client connecting mid-job syncs without a second round trip.
-    // "snapshot" (not "delta") so reconnecting clients replace instead of duplicate text.
     write({ type: "state", job });
     const snapshot = bus.subscribeWithSnapshot(id, write);
     unsubscribe = snapshot.unsubscribe;
     if (snapshot.accumulated.length > 0) write({ type: "snapshot", text: snapshot.accumulated });
     if (snapshot.reasoning.length > 0) write({ type: "reasoning_snapshot", text: snapshot.reasoning });
-    // Already-finished jobs close immediately with their terminal event.
     if (job.state === "done") {
       write({ type: "done", job });
       cleanup();
@@ -410,16 +359,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
       cleanup();
       return;
     }
-    // Heartbeat keeps intermediaries (nginx, the tunnel) from closing an idle stream.
     heartbeat = setInterval(() => reply.raw.write(": ping\n\n"), 15_000);
     request.raw.on("close", cleanup);
   });
 
-  // ---- conversations (server-owned, per user) --------------------------------------
-  // The GUI used to keep chats in localStorage; they now live here so the model can
-  // see the conversation, images survive reloads, and every device shares one history.
   app.get("/api/conversations", async (request) => {
-    // Admin token sees everything; a user session sees only its own conversations.
     return { conversations: conversations.listConversations(request.authUser?.userId ?? null) };
   });
 
@@ -478,9 +422,6 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  // ---- uploads (image attachments) ---------------------------------------------------
-  // Raw bytes, not multipart: the content-type parser registered at startup hands the
-  // handler a Buffer directly. Size is capped per route (413 on overflow).
   app.post("/api/uploads", { bodyLimit: config.uploads.max_bytes }, async (request, reply) => {
     const ownerId = request.authUser?.userId ?? "admin";
     const mime = (request.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
@@ -520,13 +461,11 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
-  // ---- vram release --------------------------------------------------------------
   app.post("/api/vram/release", async (_request, reply) => {
     await arbiter.release();
     return reply.send({ ok: true, owner: arbiter.currentOwner });
   });
 
-  // ---- GUI -------------------------------------------------------------------------
   // The React app builds to dist/web; serve it so / and /gui both land on the chat.
   const webDir = path.join(rootDir, "dist", "web");
   if (existsSync(webDir)) {

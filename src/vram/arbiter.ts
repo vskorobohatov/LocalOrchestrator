@@ -8,7 +8,7 @@ export type VramOwner = "none" | "strata" | "comfyui";
 
 const DRM_DIR = "/sys/class/drm";
 
-/** Pick the DRM card with the largest total VRAM (the XTX, not the Ryzen iGPU). */
+/** Pick the DRM card with the largest total VRAM. */
 function detectCardPath(configured: string): string | null {
   if (configured.length > 0) return configured;
   if (!existsSync(DRM_DIR)) return null;
@@ -33,12 +33,7 @@ export function readVramUsedBytes(cardPath: string | null): number | null {
   }
 }
 
-/**
- * Exclusive VRAM ownership between strata and comfyui. One heavy tenant at a time:
- * acquiring for tool X evicts whoever holds the card, waits for the memory to actually
- * come back, then starts X through RemoteControl and waits for its health gate.
- * steam-vd is out of scope by construction - only configured service ids are addressable.
- */
+/** Exclusive VRAM ownership between strata and comfyui. */
 export class VramArbiter {
   private owner: VramOwner = "none";
   private readonly cardPath: string | null;
@@ -65,7 +60,7 @@ export class VramArbiter {
     return null;
   }
 
-  /** Serialize acquisitions so two jobs can never fight over the card. */
+  /** Serialize acquisitions. */
   async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
     const previous = this.operation;
     let release: () => void = () => {};
@@ -81,14 +76,13 @@ export class VramArbiter {
     }
   }
 
-  /** Re-read RC's view of the world so a manually started model is respected. */
+  /** Re-read RC's service status. */
   async reconcile(): Promise<void> {
     const services = await this.rc.listServices();
     const strata = services.find((s) => s.id === this.config.strata.service_id);
     const comfy = services.find((s) => s.id === this.config.comfyui.service_id);
     const isUp = (s?: { status: string }) => s !== undefined && ["running", "ready", "external"].includes(s.status);
     if (isUp(strata) && isUp(comfy)) {
-      // Both up means someone started them by hand; keep whichever holds VRAM.
       const used = this.vramUsedBytes;
       this.owner = used !== null && used > this.config.vram.free_threshold_bytes ? "strata" : "none";
     } else if (isUp(strata)) {
@@ -120,7 +114,6 @@ export class VramArbiter {
         stableReads += 1;
         if (stableReads >= this.config.vram.settle_reads) return;
       } else {
-        // Memory came back: the previous tenant is still working. Reset and keep waiting.
         stableReads = 0;
       }
       if (Date.now() > deadline) {
@@ -149,7 +142,6 @@ export class VramArbiter {
       const down = status === null || status === "stopped" || status === "failed";
       if (down) {
         const used = this.vramUsedBytes;
-        // The engine may still be releasing memory after RC dropped the service.
         if (used === null || used <= this.config.vram.free_threshold_bytes) return;
       }
       if (Date.now() > deadline) {
@@ -185,17 +177,12 @@ export class VramArbiter {
     if (this.owner === wanted) {
       if (wanted === "strata" && model !== undefined) {
         const loaded = await this.loadedStrataModel();
-        // Strata reports bare model names ("inkling-2-mini-sq-20") while RC option values
-        // carry profile suffixes ("inkling-2-mini-sq-20-128k") - match on prefix either way.
-        // An unverifiable probe keeps the current instance: a wrong-model job is cheaper
         // than a needless multi-minute restart.
         if (loaded === null || loaded === model || model.startsWith(loaded) || loaded.startsWith(model)) return;
         
-        // Check if the loaded model is MORE capable than the requested one - if so, keep it.
         const capability = compareModelCapability(this.config, loaded, model);
         if (capability > 0) return;
         
-        // Wrong profile on the card: swap it for the requested one.
         await this.rc.stopService(this.config.strata.service_id);
         this.owner = "none";
         await this.confirmEvicted(this.config.strata.service_id);
@@ -239,7 +226,6 @@ export class VramArbiter {
       const healthy = await this.probeHealthy(wanted);
       if (healthy) return;
 
-      // Not answering: tear it down and retry once on a freshly cleared card.
       const id = this.serviceIdFor(wanted);
       if (attempt >= 1 || id === null) {
         throw new Error(`${wanted} started but is not answering - check its log for a crash`);
@@ -247,7 +233,6 @@ export class VramArbiter {
       try {
         await this.rc.stopService(id);
       } catch {
-        // Already gone.
       }
       this.owner = "none";
       await this.waitForVramFreed();

@@ -1,6 +1,6 @@
 import "./Spinner.scss";
 
-/** Small inline spinner shown while a job is working. */
+/** Inline spinner. */
 export function Spinner() {
   return <span className="lo-spinner" aria-label="working" />;
 }

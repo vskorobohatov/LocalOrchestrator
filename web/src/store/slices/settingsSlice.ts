@@ -18,7 +18,6 @@ const saveSettings = (settings: AppSettings): void => {
   try {
     localStorage.setItem('lo_settings', JSON.stringify(settings));
   } catch {
-    // storage unavailable; state stays in memory
   }
 };
 
@@ -44,7 +43,6 @@ const settingsSlice = createSlice({
       try {
         localStorage.removeItem('lo_settings');
       } catch {
-        // storage unavailable
       }
       return defaultSettings;
     },

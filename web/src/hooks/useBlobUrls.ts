@@ -44,7 +44,6 @@ export function useBlobUrls(refs: Array<{ key: string; url: string }>): string[]
       active = false;
       for (const objectUrl of created) URL.revokeObjectURL(objectUrl);
     };
-    // `signature` captures the refs; the find below only runs for keys in it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
 

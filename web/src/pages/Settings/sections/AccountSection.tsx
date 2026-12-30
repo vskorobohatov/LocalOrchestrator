@@ -47,7 +47,6 @@ export function AccountSection() {
     setDeleteError(null);
     try {
       await deleteAccount(deletePw);
-      // The account (and its sessions) are gone; drop every local credential.
       forgetDevice();
     } catch (error) {
       setDeleteError(error instanceof Error ? error.message : 'Account deletion failed.');

@@ -51,8 +51,6 @@ export function useAuth() {
           }
           clearSessionToken();
         } catch (error) {
-          // request() already cleared the session and fired lo:unauthorized on a 401.
-          // A network error keeps the session: the next reload retries verification.
           if (error instanceof Error && error.message === 'unauthorized') sessionRejected = true;
         }
       }

@@ -43,7 +43,6 @@ export async function migrateLegacyConversations(): Promise<number> {
     (conversation) => Array.isArray(conversation.messages) && conversation.messages.length > 0,
   );
   let imported = 0;
-  // Oldest first so server-side timestamps keep a natural ordering.
   for (const conversation of [...legacy].reverse()) {
     try {
       const title = typeof conversation.title === 'string' && conversation.title !== 'New chat' ? conversation.title : undefined;
@@ -55,13 +54,11 @@ export async function migrateLegacyConversations(): Promise<number> {
       }
       imported += 1;
     } catch {
-      // Skip this conversation and continue with the next.
     }
   }
   try {
     localStorage.removeItem(LEGACY_KEY);
   } catch {
-    // storage unavailable; hasLegacyConversations() will simply retry next launch
   }
   return imported;
 }

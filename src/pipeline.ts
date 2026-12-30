@@ -10,7 +10,7 @@ import { buildSystemPrompt, buildTools, workflowForToolName } from "./router/ind
 import { runChatCompletion, type ChatMessage, type ChatResult, type ContentPart } from "./tools/llm.js";
 import { loadWorkflows, runImageJob, workflowNames, type WorkflowTemplate } from "./tools/image.js";
 
-/** Mime types for generated image artifacts, keyed by file extension. */
+/** Mime types for generated image artifacts. */
 const GENERATED_MIMES: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -18,7 +18,7 @@ const GENERATED_MIMES: Record<string, string> = {
   ".webp": "image/webp",
 };
 
-/** Rough token cost of one image part - vision models tile images into many tokens. */
+/** Rough token cost of one image part. */
 const IMAGE_TOKEN_COST = 1_500;
 
 export interface JobInput {
@@ -31,13 +31,7 @@ export interface JobInput {
 
 type JobPatch = Partial<Pick<Job, "state" | "phase" | "tool" | "workflow" | "model" | "escalated" | "resultText" | "resultImages" | "error" | "startedAt" | "finishedAt">>;
 
-/**
- * The job pipeline, single-pass: one strata chat completion carries the conversation
- * context, the instruction-file system prompt and the tool definitions - the model
- * either answers with streamed text, calls an image workflow tool (the card is then
- * switched to ComfyUI), or escalates to the capable profile exactly once.
- * One job runs at a time (the GPU is one device); jobs queue so the GUI can show position.
- */
+/** Single-pass job pipeline: one strata call carries context, system prompt, and tools. */
 export class JobPipeline {
   private readonly workflows: WorkflowTemplate[];
   private active: string | null = null;
@@ -88,8 +82,6 @@ export class JobPipeline {
       return true;
     }
     if (this.active === id && ["routing", "acquiring", "running"].includes(job.state)) {
-      // The running step watches the store: its abort controller tears down the
-      // in-flight strata stream (or the ComfyUI wait loop) within half a second.
       this.store.update(id, { state: "cancelled", phase: "cancel requested", finishedAt: Date.now() });
       return true;
     }
@@ -245,7 +237,6 @@ export class JobPipeline {
     }
   }
 
-  // ---- context building -------------------------------------------------------------
 
   private async runChat(
     id: string,

@@ -1,14 +1,7 @@
 import type { WorkflowTemplate } from "../tools/image.js";
 import { workflowInstruction, type InstructionSet } from "../instructions.js";
 
-/**
- * The "router" is no longer a separate decision pass: the answering LLM call IS the
- * routing decision (single-pass pipeline). This module builds the tool definitions
- * and the system prompt from the `instructions/` markdown files, so the model chooses
- * a service by MEANING - which works in any user language, unlike keyword matching.
- */
-
-/** Type alias (not interface) so tool definitions stay assignable to Record<string, unknown> payloads. */
+/** Type alias for tool definitions. */
 export type ToolDefinition = {
   type: "function";
   function: {
@@ -18,10 +11,7 @@ export type ToolDefinition = {
   };
 };
 
-/**
- * Tool names must survive every OpenAI-compatible backend's validator, so anything
- * outside [a-zA-Z0-9_] becomes an underscore ("krea2-turbo" -> "image_krea2_turbo").
- */
+/** Tool names must be valid for OpenAI-compatible backends. */
 export function toolNameFor(workflowName: string): string {
   return `image_${workflowName.replace(/[^a-zA-Z0-9_]/g, "_")}`.slice(0, 64);
 }
@@ -44,10 +34,7 @@ export const ESCALATE_TOOL: ToolDefinition = {
   },
 };
 
-/**
- * One tool per image workflow plus (optionally) escalate. Answering a question needs
- * no tool: a plain text reply IS the answer.
- */
+/** Build tool definitions for workflows. */
 export function buildTools(workflows: WorkflowTemplate[], allowEscalation: boolean): ToolDefinition[] {
   const tools: ToolDefinition[] = workflows.map((workflow) => ({
     type: "function" as const,
@@ -79,11 +66,7 @@ export function buildTools(workflows: WorkflowTemplate[], allowEscalation: boole
   return tools;
 }
 
-/**
- * The system prompt: orchestration rules (general.md), then the documentation of
- * every service - text answering plus one section per image workflow, each taken
- * from its instruction file with a graceful fallback to the workflow description.
- */
+/** Build system prompt from instructions and workflows. */
 export function buildSystemPrompt(instructions: InstructionSet, workflows: WorkflowTemplate[]): string {
   const sections: string[] = [];
   if (instructions.general.trim().length > 0) sections.push(instructions.general.trim());

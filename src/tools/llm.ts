@@ -1,6 +1,6 @@
 import type { OrchestratorConfig } from "../config.js";
 
-/** OpenAI-style content parts - image_url parts feed attachments to vision-capable models. */
+/** OpenAI-style content parts. */
 export interface TextPart {
   type: "text";
   text: string;
@@ -24,22 +24,16 @@ export interface ToolCall {
 }
 
 export interface ChatResult {
-  /** All text content produced during the call (empty when the model went straight to a tool). */
   text: string;
   model: string;
-  /** The first tool call the model made, if any. */
   toolCall?: ToolCall;
 }
 
 export interface ChatOptions {
   messages: ChatMessage[];
-  /** OpenAI-format tool definitions. */
   tools?: Array<Record<string, unknown>>;
-  /** Invoked for every streaming text chunk as it arrives. */
   onDelta?: (chunk: string) => void;
-  /** Invoked for every reasoning/thinking chunk as it arrives (models that think). */
   onReasoningDelta?: (chunk: string) => void;
-  /** Aborts the request (job cancellation). */
   signal?: AbortSignal;
 }
 
@@ -58,7 +52,6 @@ async function discoverModel(config: OrchestratorConfig): Promise<string> {
     const data = (await response.json()) as { data?: Array<{ id?: string }> };
     return data.data?.[0]?.id ?? "default";
   } catch {
-    // Model discovery is best effort; the completion below reports real failures.
     return "default";
   }
 }
@@ -130,7 +123,6 @@ async function consumeSse(
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n");
-    // SSE frames end at a blank line; a trailing partial frame stays buffered.
     let boundary = buffer.indexOf("\n\n");
     while (boundary !== -1) {
       handleFrame(buffer.slice(0, boundary));
@@ -178,7 +170,6 @@ export async function runChatCompletion(config: OrchestratorConfig, options: Cha
       });
 
     let response = await post();
-    // Models without tool-calling support reject the tools parameter - retry once plainly.
     if (!response.ok && withTools && response.status >= 400 && response.status < 500) {
       await response.text().catch(() => "");
       delete requestBody.tools;
@@ -198,7 +189,6 @@ export async function runChatCompletion(config: OrchestratorConfig, options: Cha
         const parsed = JSON.parse(first.args.length > 0 ? first.args : "{}") as unknown;
         if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
       } catch {
-        // Malformed arguments - an empty object lets the pipeline apply its defaults.
       }
       return { text, model, toolCall: { name: first.name, arguments: args } };
     }

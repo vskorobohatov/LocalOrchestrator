@@ -1,8 +1,4 @@
-/**
- * Small in-memory fixed-window limiter for the auth endpoints. The GUI is exposed
- * through a public tunnel, so unlock/login/register must not be brute-forceable.
- * Deliberately per-process: the orchestrator is a single-instance service.
- */
+/** In-memory fixed-window rate limiter for auth endpoints. */
 export class RateLimiter {
   private readonly hits = new Map<string, { count: number; resetAt: number }>();
 
@@ -11,7 +7,7 @@ export class RateLimiter {
     private readonly windowMs: number,
   ) {}
 
-  /** True while the key is within its allowance; counts the attempt either way. */
+  /** Check if key is within allowance. */
   allow(key: string): boolean {
     const now = Date.now();
     if (this.hits.size > 4096) this.purge(now);
@@ -24,7 +20,7 @@ export class RateLimiter {
     return entry.count <= this.max;
   }
 
-  /** Call after a successful authentication so legitimate use never accumulates toward the cap. */
+  /** Reset counter after successful authentication. */
   reset(key: string): void {
     this.hits.delete(key);
   }

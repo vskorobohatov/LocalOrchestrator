@@ -16,16 +16,12 @@ export function Layout() {
   const { loadList } = useConversations();
   const migrated = useRef(false);
 
-  // Any 401 from the api layer (session expired, token rotated) lands here: the api
-  // module already cleared the failed credential; we drop to the right auth step.
   useEffect(() => {
     const onUnauthorized = () => handleUnauthorized(SESSION_EXPIRED_NOTICE);
     window.addEventListener('lo:unauthorized', onUnauthorized);
     return () => window.removeEventListener('lo:unauthorized', onUnauthorized);
   }, [handleUnauthorized, dispatch]);
 
-  // Once per session: pull the conversation list, and import any chats that still
-  // live in localStorage from the pre-server era (only into an empty account).
   useEffect(() => {
     if (auth.status !== 'ready' || migrated.current) return;
     migrated.current = true;
@@ -37,7 +33,6 @@ export function Layout() {
           await loadList();
         }
       } catch {
-        // Non-fatal: the sidebar retries on its own mount.
       }
     })();
   }, [auth.status, loadList]);

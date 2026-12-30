@@ -10,24 +10,17 @@ export interface Job {
   id: string;
   prompt: string;
   state: JobState;
-  /** Human-readable phase for the GUI's progress chip. */
   phase: string;
   tool?: "image" | "text";
   workflow?: string;
-  /** Strata profile that produced a text result. */
   model?: string;
-  /** True when the default model escalated the job to the capable profile. */
   escalated?: boolean;
   resultText?: string;
   resultImages?: Array<{ file: string; url: string }>;
   error?: string;
-  /** User id of the submitter; absent for legacy admin/API jobs. */
   ownerId?: string;
-  /** Conversation this job answers, when submitted from the GUI chat. */
   conversationId?: string;
-  /** The user message this job answers - excluded from its own history context. */
   userMessageId?: string;
-  /** Image attachments resolved at submit time. */
   attachments?: Attachment[];
   createdAt: number;
   startedAt?: number;
@@ -70,12 +63,10 @@ export class JobStore {
     this.db = new Database(path.join(dataDir, "orchestrator.db"));
     this.db.pragma("journal_mode = WAL");
     this.db.exec(SCHEMA);
-    // Migrations for databases created before these columns existed.
     for (const column of ["model TEXT", "escalated INTEGER", "owner_id TEXT", "conversation_id TEXT", "user_message_id TEXT", "attachments TEXT"]) {
       try {
         this.db.exec(`ALTER TABLE jobs ADD COLUMN ${column}`);
       } catch {
-        // Column already present.
       }
     }
   }
@@ -130,7 +121,7 @@ export class JobStore {
     return rows.map((row) => this.toJob(row));
   }
 
-  /** Jobs that were in flight when the process died - mark them failed on startup. */
+  /** Mark interrupted jobs as failed on startup. */
   recoverInterrupted(): void {
     this.db
       .prepare("UPDATE jobs SET state = 'failed', phase = 'interrupted by restart', error = 'orchestrator restarted while the job was running', finished_at = ? WHERE state IN ('queued','routing','acquiring','running')")

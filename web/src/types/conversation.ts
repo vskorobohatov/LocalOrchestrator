@@ -22,7 +22,6 @@ export interface ChatMessageData {
   state: 'pending' | 'done' | 'failed' | 'cancelled';
   error?: string;
   createdAt: number;
-  // client-only stream state
   streaming?: boolean;
   phase?: string;
   progress?: { value: number; max: number; node?: string; etaSeconds?: number } | null;

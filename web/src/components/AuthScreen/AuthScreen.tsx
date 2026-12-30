@@ -23,13 +23,11 @@ export function AuthScreen({ step, notice }: AuthScreenProps) {
   const dispatch = useDispatch<AppDispatch>();
   const { unlockAndProceed, completeSignIn } = useAuth();
 
-  // Step 1 state
   const [token, setToken] = useState('');
   const [reveal, setReveal] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Step 2 state
   const [flags, setFlags] = useState<UnlockResult | null>(null);
   const [flagsError, setFlagsError] = useState<string | null>(null);
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -37,7 +35,6 @@ export function AuthScreen({ step, notice }: AuthScreenProps) {
   const [password, setPassword] = useState('');
   const [accountError, setAccountError] = useState<string | null>(null);
 
-  // The account step needs the stored token verified to learn which forms to offer.
   useEffect(() => {
     if (step !== 'account') return;
     let active = true;
@@ -51,7 +48,6 @@ export function AuthScreen({ step, notice }: AuthScreenProps) {
         const result = await unlock(operator);
         if (!active) return;
         setFlags(result);
-        // Nobody has an account yet (or registration is open and none exist): offer register.
         setMode(result.users_exist ? 'login' : 'register');
       } catch {
         if (active) setFlagsError('The stored access token was rejected. Enter it again to continue.');
@@ -157,7 +153,6 @@ export function AuthScreen({ step, notice }: AuthScreenProps) {
     );
   }
 
-  // Step 2: account forms, gated on a verified stored operator token.
   if (flagsError !== null) {
     return (
       <div className="lo-auth">

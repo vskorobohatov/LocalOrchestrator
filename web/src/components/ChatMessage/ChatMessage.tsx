@@ -22,7 +22,6 @@ export function ChatMessage({ message }: ChatMessageProps) {
   if (message.state === 'failed') classes.push('lo-message--error');
   if (message.state === 'cancelled') classes.push('lo-message--cancelled');
 
-  // Server refs -> auth-protected object URLs (revoked automatically on change/unmount).
   const attachmentRefs = useMemo(
     () => message.attachments.map((attachment) => ({ key: attachment.id, url: `api/uploads/${attachment.id}` })),
     [message.attachments],
@@ -37,8 +36,6 @@ export function ChatMessage({ message }: ChatMessageProps) {
   const progress = message.progress ?? null;
   const progressPercent = progress !== null && progress.max > 0 ? Math.min(100, Math.round((progress.value / progress.max) * 100)) : null;
 
-  // The model's reasoning stream: expanded while it is still arriving (so the user
-  // watches the thinking live), collapsed by default once the answer starts or ends.
   const reasoning = message.reasoning ?? '';
   const [reasoningOpen, setReasoningOpen] = useState<boolean | null>(null);
   const thinkingNow = message.streaming === true && message.text.length === 0 && reasoning.length > 0;

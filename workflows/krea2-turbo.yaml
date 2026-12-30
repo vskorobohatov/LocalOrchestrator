@@ -1,12 +1,5 @@
-# Krea-2 Turbo text-to-image (converted from the UI-format workflow
-# image_krea2_turbo_t2i.json; the subgraph's prompt-enhancement LLM path is omitted -
-# the orchestrator passes prompts directly). Validated against ComfyUI 0.50's
-# /prompt validator on 2026-12-27. Models: krea2_turbo_fp8_scaled (diffusion_models),
-# krea2_darkbrush LoRA (loras), qwen3vl_4b_fp8_scaled (text_encoders), qwen_image_vae.
-description: Generate an image from a text prompt with the Krea-2 Turbo model (fast, 8 steps).
-# Full model-facing documentation for this workflow (instructions/<file>.md).
+description: Generate an image from a text prompt with the Krea-2 Turbo model.
 instructions: image-krea2-turbo.md
-# The user prompt is injected into the CLIPTextEncode node's text input (node "5").
 prompt_slots:
   - node: "5"
     fields: ["inputs", "text"]

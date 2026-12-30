@@ -7,8 +7,6 @@ marked.use({
   gfm: true,
   breaks: true,
   renderer: {
-    // Every code block gets a copy affordance; the renderer owns escaping because
-    // marked hands us raw text here.
     code(token) {
       const text = String(token.text ?? '');
       const lang = typeof token.lang === 'string' && token.lang.length > 0 ? token.lang : '';
@@ -40,7 +38,6 @@ export function MarkdownMessage({ text }: MarkdownMessageProps) {
     try {
       return DOMPurify.sanitize(marked.parse(text, { async: false }) as string);
     } catch {
-      // A pathological input must not blank the message: fall back to plain text.
       return DOMPurify.sanitize(`<p>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</p>`);
     }
   }, [text]);

@@ -3,11 +3,6 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash, type ScryptOptions } from "node:crypto";
 
-/**
- * Password hashing with native scrypt - no dependency needed on Node >= 22.
- * The stored format is algorithm-tagged (`scrypt$N$r$p$salt$hash`) so the
- * parameters can be rotated later without ambiguity.
- */
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
@@ -17,7 +12,6 @@ const MAXMEM = 64 * 1024 * 1024; // must stay above 128 * N * r
 export interface User {
   id: string;
   username: string;
-  /** Never serialize this into an API response - routes build their own user payloads. */
   passwordHash: string;
   createdAt: number;
 }
@@ -78,7 +72,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 `;
 
-/** Users and login sessions, kept in the same SQLite file as the job store. */
+/** Users and login sessions store. */
 export class UserStore {
   private readonly db: Database.Database;
 
@@ -91,7 +85,6 @@ export class UserStore {
   }
 
   private hashToken(token: string): string {
-    // Sessions are stored hashed: a database leak must not yield usable tokens.
     return createHash("sha256").update(token).digest("hex");
   }
 
@@ -122,7 +115,7 @@ export class UserStore {
     this.db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(passwordHash, userId);
   }
 
-  /** Mints a session; the raw token is returned exactly once and never stored. */
+  /** Create a session. */
   createSession(userId: string, ttlMs: number): { token: string; expiresAt: number } {
     const token = randomBytes(32).toString("hex");
     const now = Date.now();
@@ -132,7 +125,7 @@ export class UserStore {
     return { token, expiresAt: now + ttlMs };
   }
 
-  /** Resolves a session token, dropping it in place once expired; expiry rolls forward on use. */
+  /** Resolve a session token. */
   resolveSession(token: string): SessionUser | undefined {
     if (token.length === 0) return undefined;
     const row = this.db
@@ -146,8 +139,6 @@ export class UserStore {
       this.deleteSession(token);
       return undefined;
     }
-    // Rolling expiry: extend only once the session is past 75% of its life, so the
-    // common case (an active session) does not write on every API request.
     const lifetime = expiresAt - Number(row["created_at"]);
     if (expiresAt - Date.now() < lifetime * 0.25) {
       this.db.prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?").run(Date.now() + lifetime, this.hashToken(token));
@@ -159,14 +150,12 @@ export class UserStore {
     this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(this.hashToken(token));
   }
 
-  /** Removes every session of a user except the one presented (password change keeps the current device). */
+  /** Remove all sessions except the current one. */
   deleteOtherSessions(userId: string, keepToken: string): void {
     this.db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?").run(userId, this.hashToken(keepToken));
   }
 
   deleteUser(userId: string): void {
-    // Sessions are removed explicitly instead of relying on FK cascades, which SQLite
-    // only enforces with the foreign_keys pragma enabled per connection.
     this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId);
     this.db.prepare("DELETE FROM users WHERE id = ?").run(userId);
   }

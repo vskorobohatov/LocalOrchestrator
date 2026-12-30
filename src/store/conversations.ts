@@ -11,7 +11,7 @@ export interface Conversation {
   updatedAt: number;
 }
 
-/** An image attachment referenced by a message; bytes live on disk under data/uploads. */
+/** An image attachment referenced by a message. */
 export interface Attachment {
   id: string;
   name: string;
@@ -27,7 +27,6 @@ export interface Message {
   role: MessageRole;
   text: string;
   attachments: Attachment[];
-  /** Generated images for assistant messages (artifact refs, same shape as job results). */
   images?: Array<{ file: string; url: string }>;
   jobId?: string;
   state: MessageState;
@@ -41,12 +40,11 @@ export interface Upload {
   name: string;
   mime: string;
   bytes: number;
-  /** Path relative to the uploads root: <ownerId>/<id><ext>. */
   relPath: string;
   createdAt: number;
 }
 
-/** Only these image types are ever stored; the extension always derives from the mime. */
+/** Supported image types. */
 export const UPLOAD_MIMES: Record<string, string> = {
   "image/png": ".png",
   "image/jpeg": ".jpg",
@@ -88,7 +86,7 @@ CREATE TABLE IF NOT EXISTS uploads (
 CREATE INDEX IF NOT EXISTS idx_uploads_owner ON uploads(owner_id);
 `;
 
-/** Conversations, messages and image uploads - all rows are owned by a user id. */
+/** Conversations, messages and image uploads store. */
 export class ConversationStore {
   private readonly db: Database.Database;
   private readonly uploadsRoot: string;
@@ -103,7 +101,6 @@ export class ConversationStore {
     this.recoverInterrupted();
   }
 
-  // ---- conversations -------------------------------------------------------------
 
   createConversation(ownerId: string, title?: string): Conversation {
     const conversation: Conversation = {
@@ -119,7 +116,7 @@ export class ConversationStore {
     return conversation;
   }
 
-  /** ownerId null = admin view (everything); a user id sees only their own conversations. */
+  /** List conversations for a user or all if admin. */
   listConversations(ownerId: string | null): Conversation[] {
     const rows =
       ownerId === null
@@ -151,7 +148,7 @@ export class ConversationStore {
     this.deleteUploadRows(attachmentIds);
   }
 
-  /** Account deletion: every conversation, message and upload file of one user. */
+  /** Delete all data for a user. */
   deleteForUser(ownerId: string): void {
     const conversations = this.listConversations(ownerId);
     for (const conversation of conversations) this.deleteConversation(conversation.id);
@@ -162,7 +159,6 @@ export class ConversationStore {
     );
   }
 
-  // ---- messages ------------------------------------------------------------------
 
   addMessage(
     conversationId: string,
@@ -236,14 +232,13 @@ export class ConversationStore {
     this.touchConversation(current.conversationId);
   }
 
-  /** Assistant messages left pending by a crash die with the job that owned them. */
+  /** Mark pending messages as failed. */
   recoverInterrupted(): void {
     this.db
       .prepare("UPDATE messages SET state = 'failed', error = 'orchestrator restarted while the job was running' WHERE state = 'pending'")
       .run();
   }
 
-  // ---- uploads -------------------------------------------------------------------
 
   createUpload(ownerId: string, name: string, mime: string, data: Buffer): Upload {
     const ext = UPLOAD_MIMES[mime];
@@ -282,7 +277,7 @@ export class ConversationStore {
     };
   }
 
-  /** Absolute path of an upload, guaranteed inside the uploads root. */
+  /** Get absolute path for an upload. */
   uploadPath(upload: Upload): string {
     const resolved = path.resolve(this.uploadsRoot, upload.relPath);
     if (!resolved.startsWith(path.resolve(this.uploadsRoot) + path.sep)) {
@@ -311,7 +306,6 @@ export class ConversationStore {
       try {
         rmSync(this.uploadPath(upload), { force: true });
       } catch {
-        // A missing file must not block the row cleanup.
       }
       this.db.prepare("DELETE FROM uploads WHERE id = ?").run(id);
       deleted = true;
@@ -332,13 +326,11 @@ export class ConversationStore {
           if (typeof item.id === "string") ids.push(item.id);
         }
       } catch {
-        // Corrupt attachments JSON: skip, the rows still get deleted.
       }
     }
     return ids;
   }
 
-  // ---- row mapping ----------------------------------------------------------------
 
   private toConversation(row: Record<string, unknown>): Conversation {
     return {

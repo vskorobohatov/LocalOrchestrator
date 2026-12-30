@@ -1,4 +1,3 @@
-// ---- server shapes -----------------------------------------------------------------
 
 export interface JobImage {
   file: string;
@@ -101,7 +100,6 @@ export type JobEvent =
   | { type: 'cancelled' }
   | { type: 'error'; message: string };
 
-// ---- tokens -------------------------------------------------------------------------
 
 const OPERATOR_TOKEN_KEY = 'lo_token';
 const SESSION_TOKEN_KEY = 'lo_session';
@@ -142,17 +140,12 @@ export class MissingKeyError extends Error {
   }
 }
 
-// The orchestrator serves both the GUI and the API from the same server. Behind nginx the
-// whole app lives under the VITE_APP_BASE prefix (nginx strips it before forwarding), so API
-// calls must be root-absolute WITH the prefix - relative paths would resolve against the
-// current page's directory and hit the SPA fallback (index.html) from any deep route.
 const API_BASE = (import.meta.env.VITE_APP_BASE ?? '').replace(/\/+$/, '');
 
 function apiUrl(path: string): string {
   return `${API_BASE}/${path}`;
 }
 
-// All API paths are RELATIVE to API_BASE here (no leading slash): apiUrl adds the single separator.
 async function request<T>(path: string, init: RequestInit = {}, tokenOverride?: string): Promise<T> {
   const token = tokenOverride ?? activeToken();
   if (token === null || token.length === 0) throw new MissingKeyError();
@@ -167,7 +160,6 @@ async function request<T>(path: string, init: RequestInit = {}, tokenOverride?: 
   const response = await fetch(url, { ...init, headers });
   if (response.status === 401) {
     if (tokenOverride === undefined) {
-      // The credential that just failed is the one we keep - drop it and re-authenticate.
       if (token === getSessionToken()) clearSessionToken();
       else clearToken();
       window.dispatchEvent(new Event('lo:unauthorized'));
@@ -191,14 +183,11 @@ async function request<T>(path: string, init: RequestInit = {}, tokenOverride?: 
 /** Fetches an auth-protected resource (artifact or upload) as an object URL. */
 export async function fetchBlobUrl(url: string): Promise<string> {
   const token = activeToken();
-  // Server-provided URLs are relative to the API root ("api/jobs/<id>/artifacts/<file>"),
-  // not to the current page, so they must go through apiUrl like every other request.
   const response = await fetch(apiUrl(url), { headers: token === null ? {} : { Authorization: `Bearer ${token}` } });
   if (!response.ok) throw new Error(`resource fetch failed (${response.status})`);
   return URL.createObjectURL(await response.blob());
 }
 
-// ---- auth (two-step: operator token unlocks, accounts identify) ----------------------
 
 /** Step 1: validate the operator token. The only endpoint that needs no credential. */
 export async function unlock(token: string): Promise<UnlockResult> {
@@ -235,7 +224,6 @@ export async function logout(): Promise<void> {
   try {
     await request('api/auth/logout', { method: 'POST' });
   } catch {
-    // Best effort - the local session is cleared regardless.
   }
   clearSessionToken();
 }
@@ -248,7 +236,6 @@ export function deleteAccount(password: string): Promise<{ ok: boolean }> {
   return request('api/auth/account', { method: 'DELETE', body: JSON.stringify({ password }) });
 }
 
-// ---- job event stream ---------------------------------------------------------------
 
 /**
  * Reads the job's SSE stream. EventSource cannot send an Authorization header, so
@@ -287,7 +274,6 @@ export async function streamJob(jobId: string, onEvent: (event: JobEvent) => voi
         try {
           onEvent(JSON.parse(line.slice(5)) as JobEvent);
         } catch {
-          // Truncated frame - the next read completes it.
         }
       }
       boundary = buffer.indexOf('\n\n');
@@ -295,12 +281,10 @@ export async function streamJob(jobId: string, onEvent: (event: JobEvent) => voi
   }
 }
 
-// ---- public API surface ---------------------------------------------------------------
 
 export const api = {
   state: () => request<OrchestratorState>('api/state'),
 
-  // conversations
   listConversations: () =>
     request<{ conversations: ConversationSummaryPayload[] }>('api/conversations').then((r) => r.conversations),
   createConversation: (title?: string) =>
@@ -325,7 +309,6 @@ export const api = {
   deleteConversation: (id: string) =>
     request<{ ok: boolean }>(`api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  // uploads
   uploadImage: (file: File | Blob, name: string): Promise<UploadResult> => {
     const token = activeToken();
     if (token === null) return Promise.reject(new MissingKeyError());
@@ -343,7 +326,6 @@ export const api = {
   deleteUpload: (id: string) =>
     request<{ ok: boolean }>(`api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  // jobs
   submitJob: (input: { prompt: string; conversationId?: string; attachments?: string[] }) =>
     request<SubmitResult>('api/jobs', {
       method: 'POST',

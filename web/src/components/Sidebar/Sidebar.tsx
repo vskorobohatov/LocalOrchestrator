@@ -146,7 +146,6 @@ export function Sidebar() {
     return () => window.removeEventListener('keydown', onKey);
   }, [dispatch, navOpen]);
 
-  // The list is server-owned; refresh it whenever the sidebar mounts (and after auth).
   useEffect(() => {
     if (!conversationsState.loaded) void loadList().catch(() => {});
   }, [conversationsState.loaded, loadList]);

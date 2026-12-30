@@ -22,7 +22,6 @@ const saveUi = (state: UIState): void => {
   try {
     localStorage.setItem('lo_ui', JSON.stringify({ sidebarCollapsed: state.sidebarCollapsed }));
   } catch {
-    // storage unavailable; state stays in memory
   }
 };
 

@@ -6,15 +6,10 @@ import type { OrchestratorConfig } from "../config.js";
 export interface WorkflowTemplate {
   name: string;
   description: string;
-  /** Markdown file (in the instructions dir) documenting this workflow for the model. */
   instructionFile?: string;
-  /** ComfyUI API-format graph, used verbatim when no prompt slots are declared. */
   graph: Record<string, unknown>;
-  /** Where the image prompt is injected: node id + field path inside that node. */
   promptSlots: Array<{ node: string; fields: string[] }>;
-  /** True when the workflow can take user-attached images (image2image editing). */
   acceptsInputImages: boolean;
-  /** Where uploaded image names are injected: node id + field path (LoadImage node). */
   imageSlots: Array<{ node: string; fields: string[] }>;
 }
 
@@ -22,7 +17,7 @@ export interface ImageResult {
   images: Array<{ file: string; url: string }>;
 }
 
-/** Load workflow templates from workflows/<name>.json (+ optional <name>.yaml meta). */
+/** Load workflow templates from workflows directory. */
 export function loadWorkflows(workflowsDir: string): WorkflowTemplate[] {
   if (!existsSync(workflowsDir)) return [];
   const templates: WorkflowTemplate[] = [];
@@ -56,7 +51,6 @@ export function loadWorkflows(workflowsDir: string): WorkflowTemplate[] {
         acceptsInputImages = meta.accepts_input_images === true;
         if (Array.isArray(meta.image_slots)) imageSlots = meta.image_slots;
       } catch {
-        // Meta is optional; the graph alone still works with no injection.
       }
     }
     templates.push({
@@ -95,7 +89,6 @@ export function injectPrompt(template: WorkflowTemplate, prompt: string, imageRe
   }
   if (imageRefs !== undefined && template.imageSlots.length > 0) {
     imageRefs.forEach((ref, index) => {
-      // More attachments than declared slots: every extra image lands in the first slot.
       const slot = template.imageSlots[index] ?? template.imageSlots[0];
       if (slot === undefined) return;
       const node = graph[slot.node] as Record<string, unknown> | undefined;
@@ -105,7 +98,7 @@ export function injectPrompt(template: WorkflowTemplate, prompt: string, imageRe
   return graph;
 }
 
-/** Push an attachment into ComfyUI's input directory; returns the name the graph references. */
+/** Push an attachment into ComfyUI's input directory. */
 export async function uploadImageToComfyUI(config: OrchestratorConfig, filename: string, data: Buffer, mime: string): Promise<string> {
   const form = new FormData();
   form.append("image", new Blob([new Uint8Array(data)], { type: mime }), filename);
@@ -225,7 +218,6 @@ function trackProgress(
     try {
       socket?.close();
     } catch {
-      // Already closed.
     }
   };
 }
@@ -242,8 +234,6 @@ export async function runImageJob(
   rootDir: string,
   options: ImageJobOptions = {},
 ): Promise<ImageResult> {
-  // image2image: push attachments into ComfyUI's input dir first, then reference them
-  // from the LoadImage slots. Workflows that do not accept input images ignore them.
   let imageRefs: string[] | undefined;
   if (options.inputImages !== undefined && options.inputImages.length > 0 && template.acceptsInputImages) {
     imageRefs = [];
@@ -272,11 +262,8 @@ export async function runImageJob(
   const promptId = queued.prompt_id;
   if (promptId === undefined) throw new Error("ComfyUI did not return a prompt_id");
 
-  // Live step progress rides a side channel; /history below stays the completion
-  // source of truth so a dead WebSocket can never stall or fail the job.
   const closeProgress = trackProgress(config.comfyui.url, promptId, `orchestrator-${jobId}`, options.onProgress);
   try {
-    // Poll history until the job completes or fails. Image generation can take minutes.
     const deadline = Date.now() + config.strata.request_timeout_seconds * 1000;
     let entry: ComfyHistoryEntry | undefined;
     for (;;) {
@@ -315,7 +302,6 @@ async function collectOutputs(config: OrchestratorConfig, entry: ComfyHistoryEnt
   for (const [index, image] of images.entries()) {
     const filename = image.filename;
     if (filename === undefined) continue;
-    // Fetch through ComfyUI's /view - it resolves the configured output directories.
     const viewUrl = new URL("/view", config.comfyui.url);
     viewUrl.searchParams.set("filename", filename);
     const subfolder = image.subfolder ?? "";
@@ -328,8 +314,6 @@ async function collectOutputs(config: OrchestratorConfig, entry: ComfyHistoryEnt
     writeFileSync(path.join(resultsDir, targetName), Buffer.from(await imageResponse.arrayBuffer()));
     saved.push({
       file: `${jobId}/${targetName}`,
-      // Relative URL: the GUI resolves it against its own page, which keeps it
-      // inside the nginx /apps/orchestrator/ prefix when reached through the tunnel.
       url: `api/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(targetName)}`,
     });
   }

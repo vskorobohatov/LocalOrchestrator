@@ -1,20 +1,13 @@
 import type { Job } from "./store/jobs.js";
 
-/** Events streamed to GUI subscribers of a running job (SSE frames on /api/jobs/:id/stream). */
+/** Events streamed to GUI subscribers. */
 export type JobEvent =
-  /** Full job snapshot - sent on stream connect so the client can sync state. */
   | { type: "state"; job: Job }
-  /** An appended chunk of the streaming text answer. */
   | { type: "delta"; text: string }
-  /** Full text accumulated so far - sent once on stream connect; clients REPLACE their text. */
   | { type: "snapshot"; text: string }
-  /** An appended chunk of the model's reasoning/thinking (thinking-capable models only). */
   | { type: "reasoning_delta"; text: string }
-  /** Full reasoning accumulated so far - sent once on stream connect; clients REPLACE. */
   | { type: "reasoning_snapshot"; text: string }
-  /** Discard accumulated text and reasoning (the escalation re-run starts from scratch). */
   | { type: "reset" }
-  /** ComfyUI sampling progress (KSampler steps). */
   | { type: "progress"; value: number; max: number; node?: string }
   | { type: "done"; job: Job }
   | { type: "cancelled" }
@@ -39,7 +32,6 @@ export class JobEventBus {
       this.text.delete(jobId);
       this.reasoning.delete(jobId);
     } else if (event.type === "done" || event.type === "error" || event.type === "cancelled") {
-      // Finished jobs keep their accumulators briefly for in-flight snapshots;
       // the authoritative final state lives in the job store.
       const timer = setTimeout(() => {
         this.text.delete(jobId);

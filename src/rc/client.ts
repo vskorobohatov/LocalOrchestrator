@@ -6,7 +6,7 @@ export interface RcServiceStatus {
   ready?: boolean;
 }
 
-/** Thin client for the RemoteControl dashboard API - the orchestrator's control plane. */
+/** Client for the RemoteControl dashboard API. */
 export class RcClient {
   private readonly baseUrl: string;
   private readonly token: string;
@@ -35,7 +35,7 @@ export class RcClient {
     return (text.length > 0 ? JSON.parse(text) : {}) as T;
   }
 
-  /** All services with their current status; used to reconcile before every job. */
+  /** List all services with their status. */
   async listServices(): Promise<RcServiceStatus[]> {
     const data = await this.request<{ services?: RcServiceStatus[] } | RcServiceStatus[]>("GET", "/api/services");
     return Array.isArray(data) ? data : (data.services ?? []);
@@ -45,11 +45,7 @@ export class RcClient {
     return this.request<RcServiceStatus>("GET", `/api/services/${encodeURIComponent(id)}`);
   }
 
-  /**
-   * Start a service, optionally setting field values (the strata card's model selector).
-   * RC answers 202 while the health check is still pending and 200 once ready; both mean
-   * "started", so we poll until the status leaves `starting`.
-   */
+  /** Start a service and wait for it to be ready. */
   async startService(id: string, values?: Record<string, string>): Promise<void> {
     await this.request("POST", `/api/services/${encodeURIComponent(id)}/start`, values === undefined ? {} : { values });
     const deadline = Date.now() + this.timeoutMs;
@@ -62,7 +58,7 @@ export class RcClient {
     }
   }
 
-  /** Stop a service; RC answers 202 while draining and 200 once stopped. */
+  /** Stop a service and wait for it to stop. */
   async stopService(id: string): Promise<void> {
     await this.request("POST", `/api/services/${encodeURIComponent(id)}/stop`, {});
     const deadline = Date.now() + this.timeoutMs;

@@ -72,7 +72,6 @@ export function ChatViewPage() {
   const attachmentsReady = attachments.length > 0 && !attachmentsBlocked;
   const busy = submitting || streamingHere || attachmentsBlocked;
 
-  // Capability probe: hides the paperclip when the configured model cannot see images.
   useEffect(() => {
     void api
       .state()
@@ -87,7 +86,6 @@ export function ChatViewPage() {
     setLoadError(null);
   }, [id]);
 
-  // ---- streaming engine ---------------------------------------------------------------
 
   const runStream = useCallback(
     async (conversationId: string, jobId: string, messageId: string) => {
@@ -98,8 +96,6 @@ export function ChatViewPage() {
       let reasoningBuffer = '';
       let rafPending = false;
       let finished = false;
-      // Rolling window of sampling-progress samples for the ETA estimate: the first
-      // steps run slower while models warm up, so the rate comes from recent samples.
       const progressSamples: Array<{ t: number; value: number }> = [];
 
       const flush = (): void => {
@@ -134,7 +130,6 @@ export function ChatViewPage() {
         apply();
         setStreaming(null);
         streamController.current = null;
-        // The server may have retitled the conversation on the first message.
         void loadList().catch(() => {});
       };
       const donePatch = (job: { resultText?: string; resultImages?: ChatMessageData['images'] }): Partial<ChatMessageData> => ({
@@ -198,19 +193,16 @@ export function ChatViewPage() {
         }
       };
 
-      // Stream with retries; a reconnect receives a snapshot, so text stays consistent.
       for (let attempt = 0; attempt < 3 && !finished && !controller.signal.aborted; attempt++) {
         try {
           await streamJob(jobId, onEvent, controller.signal);
         } catch {
-          // Network drop or abort - both are handled below.
         }
         if (finished || controller.signal.aborted) return;
         await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
       }
       if (finished || controller.signal.aborted) return;
 
-      // Polling fallback: the stream endpoint is unreachable but the job still runs.
       for (;;) {
         if (finished || controller.signal.aborted) return;
         try {
@@ -230,7 +222,6 @@ export function ChatViewPage() {
             return;
           }
         } catch {
-          // Keep polling through transient errors.
         }
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }
@@ -238,7 +229,6 @@ export function ChatViewPage() {
     [dispatch, loadList],
   );
 
-  // ---- conversation loading & stream re-attachment --------------------------------------
 
   useEffect(() => {
     if (isDraft || id === undefined) return;
@@ -248,7 +238,6 @@ export function ChatViewPage() {
         const loaded = await open(id);
         if (cancelled) return;
         setLoadError(null);
-        // A pending assistant message means a job is (or was) running - re-attach to it.
         const pending = loaded.find((m) => m.state === 'pending' && m.jobId !== undefined);
         if (pending !== undefined && pending.jobId !== undefined) {
           dispatch(patchMessage({ messageId: pending.id, updates: { streaming: true } }));
@@ -270,7 +259,6 @@ export function ChatViewPage() {
     };
   }, [id, isDraft, open, runStream, dispatch]);
 
-  // ---- attachments ----------------------------------------------------------------------
 
   const startUpload = useCallback(
     (localId: string, file: File) => {
@@ -326,7 +314,6 @@ export function ChatViewPage() {
       const target = current.find((a) => a.localId === localId);
       if (target !== undefined) {
         URL.revokeObjectURL(target.blobUrl);
-        // Clean up an upload the server already stored - nobody will reference it.
         if (target.upload !== undefined) void api.deleteUpload(target.upload.id).catch(() => {});
       }
       return current.filter((a) => a.localId !== localId);
@@ -367,7 +354,6 @@ export function ChatViewPage() {
     [addFiles],
   );
 
-  // ---- send / stop ------------------------------------------------------------------------
 
   const send = async (event: FormEvent) => {
     event.preventDefault();
@@ -390,7 +376,6 @@ export function ChatViewPage() {
         conversationId,
         ...(ready.length > 0 ? { attachments: ready.map((a) => a.upload?.id ?? '').filter((uploadId) => uploadId.length > 0) } : {}),
       });
-      // The composer resets only once the server accepted the message.
       setDraft('');
       for (const attachment of attachments) URL.revokeObjectURL(attachment.blobUrl);
       setAttachments([]);
@@ -402,7 +387,6 @@ export function ChatViewPage() {
       }
     } catch (error) {
       setSendError(error instanceof Error ? error.message : String(error));
-      // A draft that failed to submit leaves an empty conversation behind - tidy it up.
       if (createdConversation) {
         void remove(conversationId).catch(() => {});
         navigate('/chats/new', { replace: true });
@@ -422,11 +406,9 @@ export function ChatViewPage() {
     try {
       await api.cancelJob(jobId);
     } catch {
-      // The job may have finished in the meantime - the server state wins on reload.
     }
   };
 
-  // ---- scroll / composer ergonomics ---------------------------------------------------------
 
   useEffect(() => {
     if (!atBottom) return;
@@ -441,7 +423,6 @@ export function ChatViewPage() {
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft]);
 
-  // Returning to the tab after a background drop: re-attach if a job is still pending.
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState !== 'visible' || streaming !== null || isDraft || id === undefined) return;
