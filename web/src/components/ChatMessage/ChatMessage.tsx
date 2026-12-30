@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { ChatMessageData } from '../../types/conversation';
 import { useBlobUrls } from '../../hooks/useBlobUrls';
 import { MarkdownMessage } from '../MarkdownMessage/MarkdownMessage';
@@ -37,9 +37,48 @@ export function ChatMessage({ message }: ChatMessageProps) {
   const progress = message.progress ?? null;
   const progressPercent = progress !== null && progress.max > 0 ? Math.min(100, Math.round((progress.value / progress.max) * 100)) : null;
 
+  // The model's reasoning stream: expanded while it is still arriving (so the user
+  // watches the thinking live), collapsed by default once the answer starts or ends.
+  const reasoning = message.reasoning ?? '';
+  const [reasoningOpen, setReasoningOpen] = useState<boolean | null>(null);
+  const thinkingNow = message.streaming === true && message.text.length === 0 && reasoning.length > 0;
+  const reasoningExpanded = reasoningOpen ?? thinkingNow;
+
   return (
     <div className={classes.join(' ')}>
       <span className="lo-message__role">{message.role === 'user' ? 'You' : 'Orchestrator'}</span>
+
+      {reasoning.length > 0 && (
+        <div className="lo-message__reasoning">
+          <button
+            type="button"
+            className="lo-message__reasoning-toggle"
+            onClick={() => setReasoningOpen(!reasoningExpanded)}
+            aria-expanded={reasoningExpanded}
+          >
+            {thinkingNow ? (
+              <>
+                <Spinner />
+                <span>Thinking…</span>
+              </>
+            ) : (
+              <>
+                <Icon name="sparkle" size={13} />
+                <span>Reasoning</span>
+                <span className="lo-message__reasoning-chevron" aria-hidden="true">
+                  {reasoningExpanded ? '▾' : '▸'}
+                </span>
+              </>
+            )}
+          </button>
+          {reasoningExpanded && (
+            <div className="lo-message__reasoning-body">
+              {reasoning}
+              {thinkingNow && <span className="lo-message__caret" aria-hidden="true" />}
+            </div>
+          )}
+        </div>
+      )}
 
       {attachmentRefs.length > 0 && (
         <div className="lo-message__attachments">

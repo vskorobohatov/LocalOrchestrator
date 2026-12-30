@@ -54,9 +54,20 @@ router:
 
 # What the model receives with every job.
 context:
-  # Past conversation messages included as history. Attachments of the last two
-  # user turns are re-sent as vision input; older ones stay GUI-visible only.
+  # Past conversation messages included as history. The attachments of the most
+  # recent user turns and the images the assistant generated in recent turns are
+  # re-sent as vision input (so "edit that picture" works); older ones stay
+  # GUI-visible only.
   max_history_messages: 20
+  # How many of the most recent user turns re-send their attachments as vision input.
+  attachment_turns: 2
+  # Re-send assistant-generated images to the model (vision) as well.
+  include_generated_images: true
+  # How many recent assistant image turns are re-sent as vision input.
+  generated_image_turns: 2
+  # Rough token budget for the whole prompt (text + images). When exceeded, oldest
+  # history is dropped first and then image parts are shed until it fits. 0 disables.
+  max_context_tokens: 24000
 
 # Image attachment limits (png/jpeg/webp/gif only).
 uploads:

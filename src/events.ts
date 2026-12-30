@@ -8,7 +8,11 @@ export type JobEvent =
   | { type: "delta"; text: string }
   /** Full text accumulated so far - sent once on stream connect; clients REPLACE their text. */
   | { type: "snapshot"; text: string }
-  /** Discard accumulated text (the escalation re-run starts from scratch). */
+  /** An appended chunk of the model's reasoning/thinking (thinking-capable models only). */
+  | { type: "reasoning_delta"; text: string }
+  /** Full reasoning accumulated so far - sent once on stream connect; clients REPLACE. */
+  | { type: "reasoning_snapshot"; text: string }
+  /** Discard accumulated text and reasoning (the escalation re-run starts from scratch). */
   | { type: "reset" }
   /** ComfyUI sampling progress (KSampler steps). */
   | { type: "progress"; value: number; max: number; node?: string }
@@ -24,16 +28,23 @@ export type JobEvent =
 export class JobEventBus {
   private readonly subscribers = new Map<string, Set<(event: JobEvent) => void>>();
   private readonly text = new Map<string, string>();
+  private readonly reasoning = new Map<string, string>();
 
   publish(jobId: string, event: JobEvent): void {
     if (event.type === "delta") {
       this.text.set(jobId, (this.text.get(jobId) ?? "") + event.text);
+    } else if (event.type === "reasoning_delta") {
+      this.reasoning.set(jobId, (this.reasoning.get(jobId) ?? "") + event.text);
     } else if (event.type === "reset") {
       this.text.delete(jobId);
+      this.reasoning.delete(jobId);
     } else if (event.type === "done" || event.type === "error" || event.type === "cancelled") {
-      // Finished jobs keep their accumulator briefly for in-flight snapshots;
+      // Finished jobs keep their accumulators briefly for in-flight snapshots;
       // the authoritative final state lives in the job store.
-      const timer = setTimeout(() => this.text.delete(jobId), 60_000);
+      const timer = setTimeout(() => {
+        this.text.delete(jobId);
+        this.reasoning.delete(jobId);
+      }, 60_000);
       timer.unref();
     }
     const set = this.subscribers.get(jobId);
@@ -41,9 +52,10 @@ export class JobEventBus {
     for (const fn of set) fn(event);
   }
 
-  /** Subscribe and read the accumulator atomically (synchronous - no lost-delta race). */
-  subscribeWithSnapshot(jobId: string, fn: (event: JobEvent) => void): { accumulated: string; unsubscribe: () => void } {
+  /** Subscribe and read the accumulators atomically (synchronous - no lost-delta race). */
+  subscribeWithSnapshot(jobId: string, fn: (event: JobEvent) => void): { accumulated: string; reasoning: string; unsubscribe: () => void } {
     const accumulated = this.text.get(jobId) ?? "";
+    const reasoning = this.reasoning.get(jobId) ?? "";
     let set = this.subscribers.get(jobId);
     if (set === undefined) {
       set = new Set();
@@ -52,6 +64,7 @@ export class JobEventBus {
     set.add(fn);
     return {
       accumulated,
+      reasoning,
       unsubscribe: () => {
         set?.delete(fn);
         if (set !== undefined && set.size === 0) this.subscribers.delete(jobId);

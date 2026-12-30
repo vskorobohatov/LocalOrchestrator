@@ -1,4 +1,5 @@
 import path from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import type { OrchestratorConfig } from "./config.js";
 import type { Job, JobStore } from "./store/jobs.js";
 import type { Attachment, ConversationStore, MessageState } from "./store/conversations.js";
@@ -8,6 +9,17 @@ import type { InstructionSet } from "./instructions.js";
 import { buildSystemPrompt, buildTools, workflowForToolName } from "./router/index.js";
 import { runChatCompletion, type ChatMessage, type ChatResult, type ContentPart } from "./tools/llm.js";
 import { loadWorkflows, runImageJob, workflowNames, type WorkflowTemplate } from "./tools/image.js";
+
+/** Mime types for generated image artifacts, keyed by file extension. */
+const GENERATED_MIMES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+/** Rough token cost of one image part - vision models tile images into many tokens. */
+const IMAGE_TOKEN_COST = 1_500;
 
 export interface JobInput {
   prompt: string;
@@ -194,13 +206,21 @@ export class JobPipeline {
         const useAttachments =
           result.toolCall.arguments.use_attachments === true && workflow.acceptsInputImages && (job.attachments?.length ?? 0) > 0;
 
+        // Edit source: images attached to this message when asked for; otherwise - when the
+        // workflow accepts input images and nothing is attached - the most recent generated
+        // image of the conversation, so "edit that picture" works without a re-upload.
+        let inputImages = useAttachments ? this.readAttachmentImages(job.attachments ?? []) : [];
+        if (inputImages.length === 0 && workflow.acceptsInputImages && job.conversationId !== undefined) {
+          const lastGenerated = this.lastGeneratedImages(job.conversationId);
+          if (lastGenerated !== null) inputImages = this.readGeneratedImages(lastGenerated);
+        }
+
         mark({ state: "acquiring", tool: "image", workflow: workflow.name, phase: "preparing ComfyUI (may take minutes on first start)" });
         // The card is exclusive: acquiring ComfyUI evicts strata.
         await this.arbiter.acquire("comfyui");
         if (this.isCancelled(id)) return;
         mark({ state: "running", phase: "generating the image" });
 
-        const inputImages = useAttachments ? this.readAttachmentImages(job.attachments ?? []) : [];
         const imageResult = await runImageJob(this.config, workflow, imagePrompt, id, this.rootDir, {
           ...(inputImages.length > 0 ? { inputImages } : {}),
           signal: abort.signal,
@@ -237,6 +257,7 @@ export class JobPipeline {
       tools: buildTools(this.workflows, options.allowEscalation),
       signal: options.abort.signal,
       onDelta: (chunk) => this.bus.publish(id, { type: "delta", text: chunk }),
+      onReasoningDelta: (chunk) => this.bus.publish(id, { type: "reasoning_delta", text: chunk }),
     });
   }
 
@@ -255,12 +276,15 @@ export class JobPipeline {
 
   /**
    * The full model context: instruction-driven system prompt, then the conversation
-   * history (text for every retained message; attachments only for the last two user
-   * turns, because re-sending every historical image would explode the context), then
-   * the current message with its attachments as vision parts.
+   * history (text for every retained message; attachments and generated images only
+   * for the most recent turns, because re-sending every historical image would explode
+   * the context), then the current message with its attachments as vision parts.
+   * Finally the whole prompt is compacted to fit the configured token budget: oldest
+   * history drops first, then image parts are shed (newest kept).
    */
   private async buildMessages(job: Job): Promise<ChatMessage[]> {
-    const messages: ChatMessage[] = [{ role: "system", content: buildSystemPrompt(this.instructions, this.workflows) }];
+    const systemPrompt = buildSystemPrompt(this.instructions, this.workflows);
+    const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
     const vision = this.config.strata.default_model_vision;
 
     if (job.conversationId !== undefined) {
@@ -269,22 +293,41 @@ export class JobPipeline {
         .filter((message) => message.state === "done" && message.id !== job.userMessageId)
         .slice(-this.config.context.max_history_messages);
 
-      // Which user messages may re-send their attachments: the last two user turns.
+      // Which user messages may re-send their attachments: the last N user turns.
       const imageTurns = new Set<string>();
       let turns = 0;
       for (let i = history.length - 1; i >= 0; i--) {
         const message = history[i];
         if (message === undefined || message.role !== "user") continue;
         turns += 1;
-        if (turns > 2) break;
+        if (turns > this.config.context.attachment_turns) break;
         imageTurns.add(message.id);
+      }
+
+      // Which assistant messages may re-send their generated images: the last N image turns.
+      const generatedTurns = new Set<string>();
+      if (vision && this.config.context.include_generated_images) {
+        let imageMessages = 0;
+        for (let i = history.length - 1; i >= 0; i--) {
+          const message = history[i];
+          if (message === undefined || message.role !== "assistant" || message.images === undefined || message.images.length === 0) continue;
+          imageMessages += 1;
+          if (imageMessages > this.config.context.generated_image_turns) break;
+          generatedTurns.add(message.id);
+        }
       }
 
       for (const message of history) {
         if (message.role === "assistant") {
           if (message.text.trim().length === 0 && message.images === undefined) continue;
           const text = message.text.trim().length > 0 ? message.text : "(generated an image in response to the user)";
-          messages.push({ role: "assistant", content: text });
+          if (generatedTurns.has(message.id) && message.images !== undefined && message.images.length > 0) {
+            const parts: ContentPart[] = [{ type: "text", text }];
+            for (const part of await this.generatedImageParts(message.images)) parts.push(part);
+            messages.push({ role: "assistant", content: parts });
+          } else {
+            messages.push({ role: "assistant", content: text });
+          }
           continue;
         }
         if (vision && message.attachments.length > 0 && imageTurns.has(message.id)) {
@@ -313,7 +356,72 @@ export class JobPipeline {
     if (parts.length === 0) parts.push({ type: "text", text: "(The user sent only image attachments.)" });
     // A single text part goes as a plain string - the most compatible shape for any backend.
     messages.push({ role: "user", content: parts.length === 1 && parts[0]?.type === "text" ? parts[0].text : parts });
-    return messages;
+
+    return this.compactToBudget(messages);
+  }
+
+  /** Rough token estimate: ~4 characters per text token plus a flat cost per image. */
+  private estimateTokens(messages: ChatMessage[]): number {
+    let tokens = 0;
+    for (const message of messages) {
+      if (typeof message.content === "string") {
+        tokens += Math.ceil(message.content.length / 4);
+        continue;
+      }
+      for (const part of message.content) {
+        tokens += part.type === "text" ? Math.ceil(part.text.length / 4) : IMAGE_TOKEN_COST;
+      }
+    }
+    return tokens;
+  }
+
+  /**
+   * Compaction pass: when the prompt exceeds the token budget, drop oldest history
+   * messages first (the system prompt and the current user message always stay), then
+   * shed image parts from the oldest message that still has one. The current message
+   * keeps its attachments - shedding those would recreate the "I don't see any images"
+   * failure this feature exists to fix.
+   */
+  private compactToBudget(messages: ChatMessage[]): ChatMessage[] {
+    const budget = this.config.context.max_context_tokens;
+    if (budget <= 0) return messages;
+
+    // Never drop the system prompt or the final user message.
+    const result = messages.slice(0, 1).concat(messages.slice(1, -1));
+    const current = messages[messages.length - 1];
+    while (this.estimateTokens([...result, ...(current === undefined ? [] : [current])]) > budget && result.length > 1) {
+      result.splice(1, 1);
+    }
+
+    // Still over: shed image parts oldest-first; text-only history is cheap to keep.
+    if (current !== undefined && this.estimateTokens([...result, current]) > budget) {
+      for (let i = 0; i < result.length; i++) {
+        const message = result[i];
+        if (message === undefined || typeof message.content === "string") continue;
+        const hasImage = message.content.some((part) => part.type === "image_url");
+        if (!hasImage) continue;
+        const textOnly = message.content.filter((part) => part.type === "text");
+        result[i] = {
+          role: message.role,
+          content: textOnly.length > 0 ? textOnly : [{ type: "text", text: "(an image was attached here but was dropped to fit the context budget)" }],
+        };
+      }
+    }
+
+    result.push(...(current === undefined ? [] : [current]));
+    return result;
+  }
+
+  /** Most recent assistant message with generated images in a conversation, if any. */
+  private lastGeneratedImages(conversationId: string): Array<{ file: string; url: string }> | null {
+    const history = this.conversations.listMessages(conversationId);
+    for (let i = history.length - 1; i >= 0; i--) {
+      const message = history[i];
+      if (message !== undefined && message.role === "assistant" && message.images !== undefined && message.images.length > 0) {
+        return message.images;
+      }
+    }
+    return null;
   }
 
   /** Attachments as OpenAI vision parts (base64 data URLs); unreadable ones are skipped. */
@@ -330,6 +438,43 @@ export class JobPipeline {
       }
     }
     return parts;
+  }
+
+  /** Generated images (job artifacts) as OpenAI vision parts; missing files are skipped. */
+  private generatedImageParts(images: Array<{ file: string; url: string }>): Promise<ContentPart[]> {
+    const parts: ContentPart[] = [];
+    for (const image of images) {
+      // The artifact ref is "<jobId>/<filename>" inside results_dir - keep it contained.
+      const safePath = path.resolve(this.rootDir, this.config.results_dir, image.file);
+      const root = path.resolve(this.rootDir, this.config.results_dir);
+      if (!safePath.startsWith(root + path.sep) || !existsSync(safePath)) continue;
+      try {
+        const data = readFileSync(safePath);
+        const ext = path.extname(safePath).toLowerCase();
+        const mime = GENERATED_MIMES[ext] ?? "image/png";
+        parts.push({ type: "image_url", image_url: { url: `data:${mime};base64,${data.toString("base64")}` } });
+      } catch {
+        // An unreadable artifact must not sink the whole job.
+      }
+    }
+    return Promise.resolve(parts);
+  }
+
+  /** Generated images as raw bytes for image2image workflows (uploaded to ComfyUI). */
+  private readGeneratedImages(images: Array<{ file: string; url: string }>): Array<{ name: string; data: Buffer; mime: string }> {
+    const result: Array<{ name: string; data: Buffer; mime: string }> = [];
+    for (const image of images) {
+      const safePath = path.resolve(this.rootDir, this.config.results_dir, image.file);
+      const root = path.resolve(this.rootDir, this.config.results_dir);
+      if (!safePath.startsWith(root + path.sep) || !existsSync(safePath)) continue;
+      try {
+        const ext = path.extname(safePath).toLowerCase();
+        result.push({ name: path.basename(safePath), data: readFileSync(safePath), mime: GENERATED_MIMES[ext] ?? "image/png" });
+      } catch {
+        // Skip unreadable artifacts.
+      }
+    }
+    return result;
   }
 
   /** Attachments as raw bytes for image2image workflows (uploaded to ComfyUI). */

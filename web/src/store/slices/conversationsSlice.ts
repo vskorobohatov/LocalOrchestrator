@@ -64,6 +64,14 @@ const conversationsSlice = createSlice({
       const message = state.messages.find((m) => m.id === action.payload.messageId);
       if (message !== undefined) message.text = action.payload.text;
     },
+    appendReasoningDelta(state, action: PayloadAction<{ messageId: string; text: string }>) {
+      const message = state.messages.find((m) => m.id === action.payload.messageId);
+      if (message !== undefined) message.reasoning = (message.reasoning ?? '') + action.payload.text;
+    },
+    setReasoning(state, action: PayloadAction<{ messageId: string; text: string }>) {
+      const message = state.messages.find((m) => m.id === action.payload.messageId);
+      if (message !== undefined) message.reasoning = action.payload.text;
+    },
     clearAll(state) {
       state.items = [];
       state.loaded = false;
@@ -84,6 +92,8 @@ export const {
   patchMessage,
   appendDelta,
   setText,
+  appendReasoningDelta,
+  setReasoning,
   clearAll,
 } = conversationsSlice.actions;
 export default conversationsSlice.reducer;

@@ -77,6 +77,11 @@ const vramSchema = z.object({
   free_threshold_bytes: z.number().int().min(0).default(2 * 1024 * 1024 * 1024),
   evict_timeout_seconds: z.number().int().min(10).max(600).default(180),
   poll_interval_ms: z.number().int().min(250).max(10000).default(1000),
+  /** Consecutive sub-threshold readings required before the card counts as idle. Guards
+   *  against starting a tenant during an evicted engine's VRAM dip mid-reload. */
+  settle_reads: z.number().int().min(1).max(60).default(5),
+  /** Budget for confirming a freshly started tenant answers its own health endpoint. */
+  start_probe_seconds: z.number().int().min(5).max(600).default(120),
 });
 
 const routerSchema = z.object({
@@ -87,6 +92,16 @@ const routerSchema = z.object({
 const contextSchema = z.object({
   /** How many past conversation messages are sent to the model with each job. */
   max_history_messages: z.number().int().min(0).max(200).default(20),
+  /** How many of the most recent user turns re-send their attachments as vision input. */
+  attachment_turns: z.number().int().min(1).max(10).default(2),
+  /** Assistant-generated images are also sent back to the model (vision) so the user can
+   *  ask for edits of previously generated pictures. Older ones stay text-only. */
+  include_generated_images: z.boolean().default(true),
+  /** How many recent assistant image turns are re-sent as vision input. */
+  generated_image_turns: z.number().int().min(1).max(10).default(2),
+  /** Rough token budget for the whole prompt (text + images). When exceeded, oldest
+   *  history is dropped first and image parts are then shed until it fits. 0 disables. */
+  max_context_tokens: z.number().int().min(0).max(1_000_000).default(24_000),
 });
 
 const uploadsSchema = z.object({

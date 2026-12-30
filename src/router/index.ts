@@ -65,7 +65,8 @@ export function buildTools(workflows: WorkflowTemplate[], allowEscalation: boole
             ? {
                 use_attachments: {
                   type: "boolean",
-                  description: "true to edit the images attached to this message instead of generating a new one from scratch",
+                  description:
+                    "true to edit the images attached to this message. Omit or set false to generate from scratch - when no image is attached and an image was generated earlier in this conversation, the most recent generated image is used as the edit source automatically.",
                 },
               }
             : {}),

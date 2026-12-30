@@ -393,6 +393,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     const snapshot = bus.subscribeWithSnapshot(id, write);
     unsubscribe = snapshot.unsubscribe;
     if (snapshot.accumulated.length > 0) write({ type: "snapshot", text: snapshot.accumulated });
+    if (snapshot.reasoning.length > 0) write({ type: "reasoning_snapshot", text: snapshot.reasoning });
     // Already-finished jobs close immediately with their terminal event.
     if (job.state === "done") {
       write({ type: "done", job });

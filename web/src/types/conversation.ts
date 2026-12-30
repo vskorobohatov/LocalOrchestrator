@@ -9,7 +9,7 @@ export interface ConversationSummary {
   updatedAt: number;
 }
 
-/** A chat message. Server fields first; `streaming`/`phase`/`progress` are client-only
+/** A chat message. Server fields first; `streaming`/`phase`/`progress`/`reasoning` are client-only
  *  live-state used while a job's SSE stream is attached (never persisted). */
 export interface ChatMessageData {
   id: string;
@@ -26,4 +26,6 @@ export interface ChatMessageData {
   streaming?: boolean;
   phase?: string;
   progress?: { value: number; max: number; node?: string; etaSeconds?: number } | null;
+  /** The model's reasoning/thinking stream (thinking-capable models only). */
+  reasoning?: string;
 }

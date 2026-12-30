@@ -111,11 +111,16 @@ export async function uploadImageToComfyUI(config: OrchestratorConfig, filename:
   form.append("image", new Blob([new Uint8Array(data)], { type: mime }), filename);
   form.append("type", "input");
   form.append("overwrite", "true");
-  const response = await fetch(`${config.comfyui.url}/upload/image`, {
-    method: "POST",
-    body: form,
-    signal: AbortSignal.timeout(60_000),
-  });
+  const response = await fetchWithDiagnosis(
+    config,
+    `${config.comfyui.url}/upload/image`,
+    () => ({
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    }),
+    "uploading the image to ComfyUI",
+  );
   if (!response.ok) {
     const body = await response.text().catch(() => "");
     throw new Error(`ComfyUI rejected the image upload (${response.status}): ${body.slice(0, 200)}`);
@@ -123,6 +128,29 @@ export async function uploadImageToComfyUI(config: OrchestratorConfig, filename:
   const result = (await response.json()) as { name?: string; subfolder?: string };
   if (typeof result.name !== "string" || result.name.length === 0) throw new Error("ComfyUI upload response did not include a name");
   return typeof result.subfolder === "string" && result.subfolder.length > 0 ? `${result.subfolder}/${result.name}` : result.name;
+}
+
+/**
+ * Wrap a ComfyUI call so an unreachable backend says so. Node reports a refused or
+ * dead connection as the bare string "fetch failed", which tells the reader nothing;
+ * in practice it means ComfyUI is not listening (stopped, or crashed - it segfaults when
+ * VRAM runs out mid-load). Naming the service and its log turns that into a lead.
+ */
+async function fetchWithDiagnosis(
+  config: OrchestratorConfig,
+  url: string,
+  init: () => RequestInit,
+  action: string,
+): Promise<Response> {
+  try {
+    return await fetch(url, init());
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `could not reach ComfyUI at ${config.comfyui.url} while ${action} (${reason}). ` +
+        `It is either stopped or crashed - check the comfyui service log.`,
+    );
+  }
 }
 
 export function workflowNames(templates: WorkflowTemplate[]): string[] {
@@ -225,12 +253,17 @@ export async function runImageJob(
   }
   const graph = injectPrompt(template, prompt, imageRefs);
 
-  const queueResponse = await fetch(`${config.comfyui.url}/prompt`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt: graph, client_id: `orchestrator-${jobId}` }),
-    signal: AbortSignal.timeout(30_000),
-  });
+  const queueResponse = await fetchWithDiagnosis(
+    config,
+    `${config.comfyui.url}/prompt`,
+    () => ({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: graph, client_id: `orchestrator-${jobId}` }),
+      signal: AbortSignal.timeout(30_000),
+    }),
+    "queueing the workflow",
+  );
   if (!queueResponse.ok) {
     const body = await queueResponse.text().catch(() => "");
     throw new Error(`ComfyUI rejected the prompt (${queueResponse.status}): ${body.slice(0, 400)}`);
@@ -248,9 +281,12 @@ export async function runImageJob(
     let entry: ComfyHistoryEntry | undefined;
     for (;;) {
       if (options.signal?.aborted === true) throw new Error("image job aborted");
-      const historyResponse = await fetch(`${config.comfyui.url}/history/${encodeURIComponent(promptId)}`, {
-        signal: AbortSignal.timeout(10_000),
-      });
+      const historyResponse = await fetchWithDiagnosis(
+        config,
+        `${config.comfyui.url}/history/${encodeURIComponent(promptId)}`,
+        () => ({ signal: AbortSignal.timeout(10_000) }),
+        "polling the job status",
+      );
       if (historyResponse.ok) {
         const history = (await historyResponse.json()) as Record<string, ComfyHistoryEntry>;
         entry = history[promptId];

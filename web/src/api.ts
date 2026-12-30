@@ -93,6 +93,8 @@ export type JobEvent =
   | { type: 'state'; job: Job }
   | { type: 'delta'; text: string }
   | { type: 'snapshot'; text: string }
+  | { type: 'reasoning_delta'; text: string }
+  | { type: 'reasoning_snapshot'; text: string }
   | { type: 'reset' }
   | { type: 'progress'; value: number; max: number; node?: string }
   | { type: 'done'; job: Job }

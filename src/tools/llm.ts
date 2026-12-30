@@ -37,6 +37,8 @@ export interface ChatOptions {
   tools?: Array<Record<string, unknown>>;
   /** Invoked for every streaming text chunk as it arrives. */
   onDelta?: (chunk: string) => void;
+  /** Invoked for every reasoning/thinking chunk as it arrives (models that think). */
+  onReasoningDelta?: (chunk: string) => void;
   /** Aborts the request (job cancellation). */
   signal?: AbortSignal;
 }
@@ -65,17 +67,22 @@ interface SseChunk {
   choices?: Array<{
     delta?: {
       content?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: Array<{ index?: number; function?: { name?: string; arguments?: string } }>;
     };
   }>;
 }
 
 /**
- * Reads an OpenAI-style SSE stream: forwards text deltas to onDelta as they arrive
- * and reassembles tool calls, which stream in fragments (name first, then argument
- * pieces keyed by index).
+ * Reads an OpenAI-style SSE stream: forwards text deltas to onDelta and reasoning
+ * deltas to onReasoningDelta as they arrive, and reassembles tool calls, which
+ * stream in fragments (name first, then argument pieces keyed by index).
  */
-async function consumeSse(response: Response, onDelta: ((chunk: string) => void) | undefined): Promise<{ text: string; toolCalls: ToolCallFragment[] }> {
+async function consumeSse(
+  response: Response,
+  onDelta: ((chunk: string) => void) | undefined,
+  onReasoningDelta?: ((chunk: string) => void) | undefined,
+): Promise<{ text: string; toolCalls: ToolCallFragment[] }> {
   if (response.body === null) throw new Error("strata chat returned no body");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -98,6 +105,9 @@ async function consumeSse(response: Response, onDelta: ((chunk: string) => void)
       }
       const delta = chunk.choices?.[0]?.delta;
       if (delta === undefined) continue;
+      if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+        onReasoningDelta?.(delta.reasoning_content);
+      }
       if (typeof delta.content === "string" && delta.content.length > 0) {
         text += delta.content;
         onDelta?.(delta.content);
@@ -180,7 +190,7 @@ export async function runChatCompletion(config: OrchestratorConfig, options: Cha
       throw new Error(`strata chat failed (${response.status}): ${body.slice(0, 300)}`);
     }
 
-    const { text, toolCalls } = await consumeSse(response, options.onDelta);
+    const { text, toolCalls } = await consumeSse(response, options.onDelta, options.onReasoningDelta);
     const first = toolCalls[0];
     if (first !== undefined) {
       let args: Record<string, unknown> = {};

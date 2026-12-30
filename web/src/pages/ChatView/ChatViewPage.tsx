@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { api, streamJob, type JobEvent, type UploadResult } from '../../api';
 import { useConversations } from '../../hooks/useConversations';
-import { appendDelta, patchMessage, setText } from '../../store/slices/conversationsSlice';
+import { appendDelta, appendReasoningDelta, patchMessage, setReasoning, setText } from '../../store/slices/conversationsSlice';
 import type { AppDispatch } from '../../store';
 import { Button } from '../../components/Button/Button';
 import { Icon } from '../../components/Icon/Icon';
@@ -95,6 +95,7 @@ export function ChatViewPage() {
       const controller = new AbortController();
       streamController.current = controller;
       let buffer = '';
+      let reasoningBuffer = '';
       let rafPending = false;
       let finished = false;
       // Rolling window of sampling-progress samples for the ETA estimate: the first
@@ -103,10 +104,16 @@ export function ChatViewPage() {
 
       const flush = (): void => {
         rafPending = false;
-        if (buffer.length === 0) return;
-        const chunk = buffer;
-        buffer = '';
-        dispatch(appendDelta({ messageId, text: chunk }));
+        if (buffer.length > 0) {
+          const chunk = buffer;
+          buffer = '';
+          dispatch(appendDelta({ messageId, text: chunk }));
+        }
+        if (reasoningBuffer.length > 0) {
+          const chunk = reasoningBuffer;
+          reasoningBuffer = '';
+          dispatch(appendReasoningDelta({ messageId, text: chunk }));
+        }
       };
       const scheduleFlush = (): void => {
         if (rafPending) return;
@@ -151,9 +158,18 @@ export function ChatViewPage() {
             buffer += event.text;
             scheduleFlush();
             break;
+          case 'reasoning_snapshot':
+            dispatch(setReasoning({ messageId, text: event.text }));
+            break;
+          case 'reasoning_delta':
+            reasoningBuffer += event.text;
+            scheduleFlush();
+            break;
           case 'reset':
             buffer = '';
+            reasoningBuffer = '';
             dispatch(setText({ messageId, text: '' }));
+            dispatch(setReasoning({ messageId, text: '' }));
             break;
           case 'progress': {
             const now = Date.now();

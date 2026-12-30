@@ -16,8 +16,12 @@ Parameters:
 - `use_attachments` (boolean, required): must be `true` to use the images attached to the message.
 
 Requirements:
-- The user MUST have attached at least one image to the message.
-- If no images are attached, do NOT call this tool - either ask the user to upload an image,
+- An image MUST be available as the edit source, in this order of preference:
+  1. Images attached to the current message (set `use_attachments: true`).
+  2. An image generated earlier in this conversation - the orchestrator supplies
+     the most recent one automatically when no attachment is present; just call
+     the tool without `use_attachments`.
+- Only if NEITHER exists, do NOT call this tool - either ask the user to upload an image,
   or use a text-to-image workflow if they want to generate from scratch instead.
 
 Limitations:
