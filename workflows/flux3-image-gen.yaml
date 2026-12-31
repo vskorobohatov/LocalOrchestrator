@@ -1,0 +1,5 @@
+description: Generate an image from a text prompt using the Flux.3 Klein model.
+instructions: image-flux3-gen.md
+prompt_slots:
+  - node: "18:17"
+    fields: ["inputs", "value"]
