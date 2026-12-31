@@ -146,6 +146,16 @@ async function fetchWithDiagnosis(
   }
 }
 
+/** Whether ComfyUI's HTTP endpoint still answers - tells a crash apart from a hiccup. */
+async function comfyUIAnswers(config: OrchestratorConfig): Promise<boolean> {
+  try {
+    const response = await fetch(`${config.comfyui.url}/system_stats`, { signal: AbortSignal.timeout(5_000) });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 export function workflowNames(templates: WorkflowTemplate[]): string[] {
   return templates.map((t) => t.name);
 }
@@ -266,15 +276,34 @@ export async function runImageJob(
   try {
     const deadline = Date.now() + config.strata.request_timeout_seconds * 1000;
     let entry: ComfyHistoryEntry | undefined;
+    // A single unreachable poll must not kill the job - ComfyUI can be briefly silent while
+    // loading models. Only consecutive failures count; once they exhaust the allowance the
+    // error distinguishes a live-but-muted ComfyUI from one that died mid-generation.
+    let pollFailures = 0;
     for (;;) {
       if (options.signal?.aborted === true) throw new Error("image job aborted");
-      const historyResponse = await fetchWithDiagnosis(
-        config,
-        `${config.comfyui.url}/history/${encodeURIComponent(promptId)}`,
-        () => ({ signal: AbortSignal.timeout(10_000) }),
-        "polling the job status",
-      );
-      if (historyResponse.ok) {
+      let historyResponse: Response | undefined;
+      try {
+        historyResponse = await fetchWithDiagnosis(
+          config,
+          `${config.comfyui.url}/history/${encodeURIComponent(promptId)}`,
+          () => ({ signal: AbortSignal.timeout(10_000) }),
+          "polling the job status",
+        );
+        pollFailures = 0;
+      } catch (error) {
+        pollFailures += 1;
+        if (pollFailures >= 3) {
+          const reason = error instanceof Error ? error.message : String(error);
+          const alive = await comfyUIAnswers(config);
+          throw new Error(
+            alive
+              ? `ComfyUI stopped answering status polls after ${pollFailures} tries (${reason}) - it is up but not responding; check the comfyui service log.`
+              : `ComfyUI died while the job was running (${reason}) - it crashed or was stopped mid-generation; check the comfyui service log and send the message again.`,
+          );
+        }
+      }
+      if (historyResponse !== undefined && historyResponse.ok) {
         const history = (await historyResponse.json()) as Record<string, ComfyHistoryEntry>;
         entry = history[promptId];
         if (entry !== undefined) {

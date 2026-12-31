@@ -1,0 +1,9 @@
+description: Edit an image according to the user's instruction using the Flux.3 Klein model.
+instructions: image-flux3-edit.md
+accepts_input_images: true
+prompt_slots:
+  - node: "49"
+    fields: ["inputs", "prompt"]
+image_slots:
+  - node: "54"
+    fields: ["inputs", "image"]
