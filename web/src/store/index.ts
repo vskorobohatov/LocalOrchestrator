@@ -3,12 +3,14 @@ import settingsReducer from './slices/settingsSlice';
 import authReducer from './slices/authSlice';
 import conversationsReducer from './slices/conversationsSlice';
 import uiReducer from './slices/uiSlice';
+import connectionReducer from './slices/connectionSlice';
 
 const rootReducer = combineReducers({
   settings: settingsReducer,
   auth: authReducer,
   conversations: conversationsReducer,
   ui: uiReducer,
+  connection: connectionReducer,
 });
 
 export const store = configureStore({

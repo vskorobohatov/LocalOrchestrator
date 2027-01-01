@@ -1,7 +1,17 @@
-export interface Plugin {
+export interface PluginInfo {
   id: string;
   name: string;
   description: string;
   version: string;
-  execute: (params: Record<string, unknown>) => Promise<unknown>;
+  tools: string[];
+  keyConfigured: boolean;
+  setupHint?: string;
+  enabled: boolean;
+}
+
+export interface PluginTestResult {
+  ok: boolean;
+  summary?: string;
+  preview?: string;
+  error?: string;
 }

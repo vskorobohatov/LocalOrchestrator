@@ -3,6 +3,8 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { api, streamJob, type JobEvent, type UploadResult } from '../../api';
 import { useConversations } from '../../hooks/useConversations';
+import { useSelector } from 'react-redux';
+import type { RootState } from '../../store';
 import { appendDelta, appendReasoningDelta, patchMessage, setReasoning, setText } from '../../store/slices/conversationsSlice';
 import type { AppDispatch } from '../../store';
 import { Button } from '../../components/Button/Button';
@@ -42,6 +44,8 @@ export function ChatViewPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const dispatch = useDispatch<AppDispatch>();
+  const connectionStatus = useSelector((state: RootState) => state.connection.status);
+  const offline = connectionStatus === 'offline';
   const { conversations, loadList, open, createNow, rename, remove } = useConversations();
 
   const conversation = conversations.items.find((c) => c.id === id) ?? null;
@@ -359,7 +363,7 @@ export function ChatViewPage() {
     event.preventDefault();
     const prompt = draft.trim();
     const ready = attachments.filter((a) => a.upload !== undefined);
-    if (busy || (prompt.length === 0 && ready.length === 0) || attachments.length !== ready.length) return;
+    if (busy || offline || (prompt.length === 0 && ready.length === 0) || attachments.length !== ready.length) return;
 
     setSubmitting(true);
     setSendError(null);
@@ -453,7 +457,7 @@ export function ChatViewPage() {
     setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_BOTTOM_PX);
   };
 
-  const canSend = !busy && (draft.trim().length > 0 || attachmentsReady);
+  const canSend = !busy && !offline && (draft.trim().length > 0 || attachmentsReady);
   const loadedForThis = conversations.messagesFor === id;
 
   let headerActions;
@@ -537,9 +541,16 @@ export function ChatViewPage() {
         <main className="lo-chatview__messages" ref={scrollRef} onScroll={handleScroll}>
           <div className="lo-chatview__thread">
             {!isDraft && !loadedForThis && loadError === null ? (
-              <div className="lo-chatview__loading" role="status" aria-label="Loading conversation">
-                <Spinner />
-              </div>
+              offline ? (
+                <div className="lo-chatview__offline" role="status">
+                  <Icon name="alert" size={20} />
+                  <p>This conversation needs the orchestrator, which is unreachable.</p>
+                </div>
+              ) : (
+                <div className="lo-chatview__loading" role="status" aria-label="Loading conversation">
+                  <Spinner />
+                </div>
+              )
             ) : loadError !== null ? (
               <div className="lo-chatview__load-error" role="alert">
                 <Icon name="alert" size={16} />
@@ -685,7 +696,8 @@ export function ChatViewPage() {
             name="prompt"
             ref={areaRef}
             rows={1}
-            placeholder="Ask anything, describe an image, or paste one…"
+            autoFocus
+            placeholder="Ask anything..."
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onPaste={onPaste}
@@ -714,7 +726,16 @@ export function ChatViewPage() {
           )}
         </form>
         <p className="lo-chatview__hint">
-          <span>Enter</span> to send · <span>Shift+Enter</span> for a new line · paste or drop images to attach
+          {offline ? (
+            <span className="lo-chatview__hint-offline">
+              <Icon name="alert" size={13} />
+              The orchestrator is unreachable - messages cannot be sent until it answers again.
+            </span>
+          ) : (
+            <>
+              <span>Enter</span> to send · <span>Shift+Enter</span> for a new line · paste or drop images to attach
+            </>
+          )}
         </p>
       </footer>
     </div>

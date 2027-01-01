@@ -7,6 +7,7 @@ import { useConversations } from '../../hooks/useConversations';
 import { useAuth } from '../../hooks/useAuth';
 import { Icon } from '../Icon/Icon';
 import type { ConversationSummary } from '../../types/conversation';
+import type { ConnectionStatus } from '../../store/slices/connectionSlice';
 import './Sidebar.scss';
 
 const DAY_MS = 86_400_000;
@@ -123,7 +124,19 @@ function ConversationRow({ conversation, active, onRename, onDelete }: Conversat
   );
 }
 
-export function Sidebar() {
+export interface SidebarProps {
+  connectionStatus: ConnectionStatus;
+  onReconnect: () => void;
+}
+
+const STATUS_LABEL: Record<ConnectionStatus, string> = {
+  checking: 'connecting',
+  live: 'connected',
+  reconnecting: 'reconnecting',
+  offline: 'offline',
+};
+
+export function Sidebar({ connectionStatus, onReconnect }: SidebarProps) {
   const dispatch = useDispatch<AppDispatch>();
   const navigate = useNavigate();
   const location = useLocation();
@@ -181,6 +194,13 @@ export function Sidebar() {
             <Icon name="bolt" size={16} />
           </span>
           <span className="lo-sidebar__title">LocalOrchestrator</span>
+          <span
+            className={`lo-sidebar__status lo-sidebar__status--${connectionStatus}`}
+            title={STATUS_LABEL[connectionStatus]}
+            aria-label={STATUS_LABEL[connectionStatus]}
+          >
+            <span className="lo-sidebar__status-dot" />
+          </span>
         </div>
 
         <div className="lo-sidebar__actions">
@@ -192,6 +212,17 @@ export function Sidebar() {
             <Icon name="plus" size={16} />
             <span className="lo-sidebar__label">New chat</span>
           </button>
+          {connectionStatus === 'offline' && (
+            <button
+              type="button"
+              className="lo-sidebar__reconnect"
+              onClick={onReconnect}
+              aria-label="Try to reconnect to the orchestrator"
+            >
+              <Icon name="refresh" size={14} />
+              <span className="lo-sidebar__label">Try again</span>
+            </button>
+          )}
         </div>
 
         <nav className="lo-sidebar__chats" aria-label="Conversations">

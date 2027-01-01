@@ -3,6 +3,7 @@ import { useDispatch } from 'react-redux';
 import type { AppDispatch } from '../../store';
 import { setStatus } from '../../store/slices/authSlice';
 import { useAuth } from '../../hooks/useAuth';
+import { useConnection } from '../../hooks/useConnection';
 import { clearToken, getStoredToken, login, register, unlock, type UnlockResult } from '../../api';
 import { Button } from '../Button/Button';
 import { Icon } from '../Icon/Icon';
@@ -22,6 +23,7 @@ export interface AuthScreenProps {
 export function AuthScreen({ step, notice }: AuthScreenProps) {
   const dispatch = useDispatch<AppDispatch>();
   const { unlockAndProceed, completeSignIn } = useAuth();
+  const { status: connectionStatus, reconnect } = useConnection();
 
   const [token, setToken] = useState('');
   const [reveal, setReveal] = useState(false);
@@ -146,6 +148,18 @@ export function AuthScreen({ step, notice }: AuthScreenProps) {
               <Icon name="alert" size={15} />
               {notice}
             </p>
+          )}
+          {connectionStatus === 'offline' && (
+            <div className="lo-auth__offline">
+              <p className="lo-auth__offline-text">
+                <Icon name="alert" size={14} />
+                The orchestrator is not reachable. The form stays open until it answers.
+              </p>
+              <button type="button" className="lo-auth__offline-refresh" onClick={reconnect}>
+                <Icon name="refresh" size={13} />
+                Refresh
+              </button>
+            </div>
           )}
         </form>
         <p className="lo-auth__foot">The token is stored locally in this browser and is only sent to the orchestrator as a bearer token.</p>
@@ -273,6 +287,18 @@ export function AuthScreen({ step, notice }: AuthScreenProps) {
             <Icon name="alert" size={15} />
             {notice}
           </p>
+        )}
+        {connectionStatus === 'offline' && (
+          <div className="lo-auth__offline">
+            <p className="lo-auth__offline-text">
+              <Icon name="alert" size={14} />
+              The orchestrator is not reachable. The form stays open until it answers.
+            </p>
+            <button type="button" className="lo-auth__offline-refresh" onClick={reconnect}>
+              <Icon name="refresh" size={13} />
+              Refresh
+            </button>
+          </div>
         )}
         <button type="button" className="lo-auth__link" onClick={useDifferentToken}>
           Use a different access token

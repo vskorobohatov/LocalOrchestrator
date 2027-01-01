@@ -34,40 +34,43 @@ export const ESCALATE_TOOL: ToolDefinition = {
   },
 };
 
-/** Build tool definitions for workflows. */
-export function buildTools(workflows: WorkflowTemplate[], allowEscalation: boolean): ToolDefinition[] {
-  const tools: ToolDefinition[] = workflows.map((workflow) => ({
-    type: "function" as const,
-    function: {
-      name: toolNameFor(workflow.name),
-      description: workflow.description,
-      parameters: {
-        type: "object",
-        properties: {
-          prompt: {
-            type: "string",
-            description: "Optimized English prompt describing the image to generate, regardless of the user's language",
+/** Build tool definitions for workflows plus any enabled plugin tools. */
+export function buildTools(workflows: WorkflowTemplate[], allowEscalation: boolean, pluginTools: ToolDefinition[] = []): ToolDefinition[] {
+  const tools: ToolDefinition[] = [
+    ...workflows.map((workflow) => ({
+      type: "function" as const,
+      function: {
+        name: toolNameFor(workflow.name),
+        description: workflow.description,
+        parameters: {
+          type: "object",
+          properties: {
+            prompt: {
+              type: "string",
+              description: "Optimized English prompt describing the image to generate, regardless of the user's language",
+            },
+            ...(workflow.acceptsInputImages
+              ? {
+                  use_attachments: {
+                    type: "boolean",
+                    description:
+                      "true to edit the images attached to this message. Omit or set false to generate from scratch - when no image is attached and an image was generated earlier in this conversation, the most recent generated image is used as the edit source automatically.",
+                  },
+                }
+              : {}),
           },
-          ...(workflow.acceptsInputImages
-            ? {
-                use_attachments: {
-                  type: "boolean",
-                  description:
-                    "true to edit the images attached to this message. Omit or set false to generate from scratch - when no image is attached and an image was generated earlier in this conversation, the most recent generated image is used as the edit source automatically.",
-                },
-              }
-            : {}),
+          required: ["prompt"],
         },
-        required: ["prompt"],
       },
-    },
-  }));
+    })),
+    ...pluginTools,
+  ];
   if (allowEscalation) tools.push(ESCALATE_TOOL);
   return tools;
 }
 
-/** Build system prompt from instructions and workflows. */
-export function buildSystemPrompt(instructions: InstructionSet, workflows: WorkflowTemplate[]): string {
+/** Build system prompt from instructions, workflows and enabled plugin documentation. */
+export function buildSystemPrompt(instructions: InstructionSet, workflows: WorkflowTemplate[], pluginInstructions: string[] = []): string {
   const sections: string[] = [];
   if (instructions.general.trim().length > 0) sections.push(instructions.general.trim());
 
@@ -81,6 +84,9 @@ export function buildSystemPrompt(instructions: InstructionSet, workflows: Workf
   for (const workflow of workflows) {
     const body = workflowInstruction(instructions, workflow) ?? workflow.description;
     sections.push(body.trim());
+  }
+  for (const plugin of pluginInstructions) {
+    if (plugin.trim().length > 0) sections.push(plugin.trim());
   }
   return sections.join("\n\n---\n\n");
 }

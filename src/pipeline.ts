@@ -9,6 +9,13 @@ import type { InstructionSet } from "./instructions.js";
 import { buildSystemPrompt, buildTools, workflowForToolName } from "./router/index.js";
 import { runChatCompletion, type ChatLogger, type ChatMessage, type ChatResult, type ContentPart } from "./tools/llm.js";
 import { loadWorkflows, runImageJob, workflowNames, type WorkflowTemplate } from "./tools/image.js";
+import type { PluginRegistry } from "./plugins/registry.js";
+import { OPERATOR_PLUGIN_OWNER } from "./store/plugins.js";
+import { PluginError } from "./plugins/types.js";
+
+/** Most plugin tool rounds per job: enough for search-then-read, bounded so a confused
+ *  model cannot loop on the network and burn Firecrawl credits. */
+const MAX_PLUGIN_ROUNDS = 2;
 
 /** Mime types for generated image artifacts. */
 const GENERATED_MIMES: Record<string, string> = {
@@ -46,6 +53,7 @@ export class JobPipeline {
     private readonly conversations: ConversationStore,
     private readonly bus: JobEventBus,
     private readonly instructions: InstructionSet,
+    private readonly plugins: PluginRegistry,
     private readonly logger?: ChatLogger,
   ) {
     this.workflows = loadWorkflows(path.join(rootDir, "workflows"));
@@ -164,7 +172,10 @@ export class JobPipeline {
         mark({ state: "routing", phase: "understanding the request" });
 
         let escalated = false;
-        let result = await this.runChat(id, messages, { allowEscalation: true, abort });
+        // Plugins are scoped to the account that owns the job; operator-token jobs get
+        // their own bucket rather than sharing one with any user.
+        const pluginOwner = job.ownerId ?? OPERATOR_PLUGIN_OWNER;
+        let result = await this.runPluginRounds(id, messages, { allowEscalation: true, abort, mark, pluginOwner });
 
         if (result.toolCall !== undefined && result.toolCall.name === "escalate") {
           // Exactly one escalation per job: swap the card to the capable profile and re-run.
@@ -177,7 +188,7 @@ export class JobPipeline {
           if (this.isCancelled(id)) return;
           mark({ phase: "thinking on the escalated model" });
           escalated = true;
-          result = await this.runChat(id, messages, { allowEscalation: false, abort });
+          result = await this.runPluginRounds(id, messages, { allowEscalation: false, abort, mark, pluginOwner });
         }
 
         const finishText = (answer: ChatResult): void => {
@@ -256,16 +267,78 @@ export class JobPipeline {
   private async runChat(
     id: string,
     messages: ChatMessage[],
-    options: { allowEscalation: boolean; abort: AbortController },
+    options: { allowEscalation: boolean; abort: AbortController; pluginOwner: string },
   ): Promise<ChatResult> {
     return runChatCompletion(this.config, {
       messages,
-      tools: buildTools(this.workflows, options.allowEscalation),
+      tools: buildTools(this.workflows, options.allowEscalation, this.plugins.toolDefinitions(options.pluginOwner)),
       signal: options.abort.signal,
       onDelta: (chunk) => this.bus.publish(id, { type: "delta", text: chunk }),
       onReasoningDelta: (chunk) => this.bus.publish(id, { type: "reasoning_delta", text: chunk }),
       logger: this.logger,
     });
+  }
+
+  /**
+   * Run enabled-plugin tool calls until the model answers with text.
+   *
+   * Plugins are resolved against `pluginOwner`, so a job only ever sees the tools its own
+   * account enabled. The GPU is already held by this job, so no arbitration happens here -
+   * a search only waits on the network. A failing plugin degrades to a plain answer instead
+   * of sinking the job: the model is told the lookup failed and answers from its own knowledge.
+   */
+  private async runPluginRounds(
+    id: string,
+    messages: ChatMessage[],
+    options: { allowEscalation: boolean; abort: AbortController; mark: (patch: JobPatch) => void; pluginOwner: string },
+  ): Promise<ChatResult> {
+    let result = await this.runChat(id, messages, {
+      allowEscalation: options.allowEscalation,
+      abort: options.abort,
+      pluginOwner: options.pluginOwner,
+    });
+    const conversation: ChatMessage[] = [...messages];
+
+    for (let round = 0; round < MAX_PLUGIN_ROUNDS; round++) {
+      const call = result.toolCall;
+      if (call === undefined) return result;
+      // escalate and image tools are handled by the caller, not here.
+      if (call.name === "escalate" || workflowForToolName(this.workflows, call.name) !== null) return result;
+
+      const plugin = this.plugins.resolveTool(options.pluginOwner, call.name);
+      if (plugin === undefined) return result;
+
+      let outcome: { text: string };
+      try {
+        options.mark({ phase: `using the ${plugin.descriptor.name} plugin` });
+        const performed = await plugin.execute(call.name, call.arguments, {
+          signal: options.abort.signal,
+          onProgress: (message) => options.mark({ phase: message }),
+        });
+        outcome = { text: performed.text };
+      } catch (error) {
+        const reason = error instanceof PluginError ? error.message : "the plugin failed";
+        this.logger?.warn({ jobId: id, tool: call.name, err: reason }, "plugin tool call failed");
+        conversation.push(
+          { role: "assistant", content: result.text, tool_calls: [{ id: `call_${round}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] },
+          { role: "tool", content: `${call.name} failed: ${reason}. Answer from your own knowledge and note that you could not verify it online.`, tool_call_id: `call_${round}` },
+        );
+        options.mark({ phase: "answering without the plugin" });
+        return this.runChat(id, conversation, { allowEscalation: false, abort: options.abort, pluginOwner: options.pluginOwner });
+      }
+
+      conversation.push(
+        { role: "assistant", content: result.text, tool_calls: [{ id: `call_${round}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] },
+        { role: "tool", content: outcome.text, tool_call_id: `call_${round}` },
+      );
+      result = await this.runChat(id, conversation, {
+        allowEscalation: options.allowEscalation,
+        abort: options.abort,
+        pluginOwner: options.pluginOwner,
+      });
+    }
+
+    return result;
   }
 
   /** Write the final state into the conversation's assistant message (no-op for standalone jobs). */
@@ -292,7 +365,8 @@ export class JobPipeline {
    * history drops first, then image parts are shed (newest kept).
    */
   private async buildMessages(job: Job): Promise<ChatMessage[]> {
-    const systemPrompt = buildSystemPrompt(this.instructions, this.workflows);
+    const pluginOwner = job.ownerId ?? OPERATOR_PLUGIN_OWNER;
+    const systemPrompt = buildSystemPrompt(this.instructions, this.workflows, this.plugins.instructions(pluginOwner));
     const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
     const vision = this.config.strata.default_model_vision;
 
@@ -396,6 +470,10 @@ export class JobPipeline {
    * shed image parts from the oldest message that still has one. The current message
    * keeps its attachments - shedding those would recreate the "I don't see any images"
    * failure this feature exists to fix.
+   *
+   * Plugin tool exchanges are dropped as a pair: an orphaned call or result is rejected
+   * by OpenAI-compatible backends. They only ever sit at the end of the conversation,
+   * so they go from there and never from history.
    */
   private compactToBudget(messages: ChatMessage[]): ChatMessage[] {
     const budget = this.config.context.max_context_tokens;
@@ -405,7 +483,7 @@ export class JobPipeline {
     const result = messages.slice(0, 1).concat(messages.slice(1, -1));
     const current = messages[messages.length - 1];
     while (this.estimateTokens([...result, ...(current === undefined ? [] : [current])]) > budget && result.length > 1) {
-      result.splice(1, 1);
+      if (!this.dropTrailingToolExchange(result)) result.splice(1, 1);
     }
 
     // Still over: shed image parts oldest-first; text-only history is cheap to keep.
@@ -425,6 +503,17 @@ export class JobPipeline {
 
     result.push(...(current === undefined ? [] : [current]));
     return result;
+  }
+
+  /** Remove one trailing assistant-tool-call + tool-result pair. False when none is present. */
+  private dropTrailingToolExchange(messages: ChatMessage[]): boolean {
+    const last = messages[messages.length - 1];
+    if (last === undefined || last.role !== "tool") return false;
+    const before = messages[messages.length - 2];
+    if (before === undefined || before.role !== "assistant" || before.tool_calls === undefined) return false;
+    messages.pop();
+    messages.pop();
+    return true;
   }
 
   /** Most recent assistant message with generated images in a conversation, if any. */

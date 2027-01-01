@@ -13,6 +13,9 @@ import { JobEventBus } from "../events.js";
 import { loadInstructions } from "../instructions.js";
 import { RateLimiter } from "./rateLimit.js";
 import { JobPipeline } from "../pipeline.js";
+import { PluginStore, OPERATOR_PLUGIN_OWNER } from "../store/plugins.js";
+import { PluginRegistry } from "../plugins/registry.js";
+import { PluginError } from "../plugins/types.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -70,7 +73,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   const conversations = new ConversationStore(path.join(rootDir, "data"));
   const bus = new JobEventBus();
   const instructions = loadInstructions(path.join(rootDir, config.router.instructions_dir));
-  const pipeline = new JobPipeline(config, store, arbiter, rootDir, conversations, bus, instructions, app.log);
+  const pluginStore = new PluginStore(path.join(rootDir, "data"));
+  const plugins = new PluginRegistry(config, pluginStore);
+  const pipeline = new JobPipeline(config, store, arbiter, rootDir, conversations, bus, instructions, plugins, app.log);
   const authLimiter = new RateLimiter(10, 15 * 60_000);
   const sessionTtlMs = config.auth.session_days * 86_400_000;
 
@@ -466,6 +471,45 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     return reply.send({ ok: true, owner: arbiter.currentOwner });
   });
 
+  /** Every credential acts on its own plugin state; the operator token gets its own bucket. */
+  function pluginOwnerOf(request: FastifyRequest): string {
+    return request.authUser?.userId ?? OPERATOR_PLUGIN_OWNER;
+  }
+
+  app.get("/api/plugins", async (request) => ({
+    plugins: plugins.describeAll(pluginOwnerOf(request)),
+  }));
+
+  app.patch("/api/plugins/:id", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (plugins.get(id) === undefined) return reply.code(404).send({ error: "unknown plugin" });
+
+    const body = request.body as { enabled?: unknown } | undefined;
+    if (typeof body?.enabled !== "boolean") return reply.code(400).send({ error: "enabled must be a boolean" });
+
+    const owner = pluginOwnerOf(request);
+    plugins.setEnabled(owner, id, body.enabled);
+    app.log.info({ plugin: id, enabled: body.enabled, owner }, "plugin state changed");
+    return { plugins: plugins.describeAll(owner) };
+  });
+
+  app.post("/api/plugins/:id/test", async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const plugin = plugins.get(id);
+    if (plugin === undefined) return reply.code(404).send({ error: "unknown plugin" });
+
+    const body = request.body as { query?: unknown } | undefined;
+    const query = typeof body?.query === "string" && body.query.trim().length > 0 ? body.query.trim() : "current stable Node.js version";
+    try {
+      const result = await plugin.execute("web_search", { query, limit: 3 }, { signal: AbortSignal.timeout(60_000) });
+      return { ok: true, summary: result.summary ?? "", preview: result.text.slice(0, 1200) };
+    } catch (error) {
+      const message = error instanceof PluginError ? error.message : "the plugin test failed";
+      app.log.warn({ plugin: id, err: message }, "plugin test failed");
+      return reply.code(502).send({ ok: false, error: message });
+    }
+  });
+
   // The React app builds to dist/web; serve it so / and /gui both land on the chat.
   const webDir = path.join(rootDir, "dist", "web");
   if (existsSync(webDir)) {
@@ -513,6 +557,7 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     store.close();
     users.close();
     conversations.close();
+    pluginStore.close();
   });
   return app;
 }

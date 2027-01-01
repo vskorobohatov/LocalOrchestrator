@@ -1,6 +1,7 @@
 .lo-layout {
+  position: fixed;
+  inset: 0;
   display: flex;
-  height: 100%;
   overflow: hidden;
 
   &__main {
@@ -12,10 +13,12 @@
   }
 
   &__boot {
-    height: 100%;
+    position: fixed;
+    inset: 0;
     display: flex;
     align-items: center;
     justify-content: center;
+    padding-top: var(--lo-safe-top);
     color: var(--lo-muted);
   }
 }

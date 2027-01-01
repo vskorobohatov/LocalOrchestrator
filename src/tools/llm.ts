@@ -14,8 +14,10 @@ export interface ImagePart {
 export type ContentPart = TextPart | ImagePart;
 
 export interface ChatMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string | ContentPart[];
+  tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
+  tool_call_id?: string;
 }
 
 export interface ToolCall {
@@ -50,6 +52,14 @@ export interface ChatOptions {
  */
 function summarizeMessages(messages: ChatMessage[]): Array<Record<string, unknown>> {
   return messages.map((message) => {
+    if (message.role === "tool") {
+      // Tool results can be large web content - report the size, never the payload.
+      const text = typeof message.content === "string" ? message.content : "";
+      return { role: message.role, tool_call_id: message.tool_call_id, chars: text.length };
+    }
+    if (message.tool_calls !== undefined && message.tool_calls.length > 0) {
+      return { role: message.role, content: "text", chars: typeof message.content === "string" ? message.content.length : 0, tool_calls: message.tool_calls.map((call) => call.function.name) };
+    }
     if (typeof message.content === "string") {
       return { role: message.role, content: "text", chars: message.content.length };
     }

@@ -2,9 +2,11 @@
   display: flex;
   align-items: center;
   gap: var(--lo-space-3);
-  height: var(--lo-topbar-h);
+  min-height: calc(var(--lo-topbar-h) + var(--lo-safe-top));
+  padding-top: var(--lo-safe-top);
   flex-shrink: 0;
-  padding: 0 var(--lo-space-5);
+  padding-left: var(--lo-space-5);
+  padding-right: var(--lo-space-5);
   background: color-mix(in srgb, var(--lo-panel) 82%, transparent);
   backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--lo-border);
@@ -54,7 +56,7 @@
 
 @media (max-width: 768px) {
   .lo-page-header {
-    padding: 0 var(--lo-space-3);
+    padding: var(--lo-safe-top) var(--lo-space-3) 0;
 
     &__menu {
       display: inline-flex;

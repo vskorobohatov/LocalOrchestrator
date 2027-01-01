@@ -23,12 +23,13 @@ strata:
   model_field: model
   # Fast decision model: routes ambiguous prompts and takes the first pass at text jobs.
   # Must be one of the RC card's model option values.
-  default_model: inkling-2-mini-sq-20-128k
+  default_model: qwen4-35b-a3b-gsq-rco-q3_k_xxs-512k
   # More capable fallback: text jobs are re-run on this profile when the decision model
   # asks for escalation via tool-calling.
   escalation_model: qwen4-35b-a3b-ud-q8_k_xl-1m
-  # The default model accepts image attachments (vision); Inkling profiles do. Set false
-  # for text-only models - the GUI then hides the attach button.
+  # The default model accepts image attachments (vision); the GSQ-RCO Q3_K_XXS profile
+  # launches with vision enabled. Set false for text-only models - the GUI then hides
+  # the attach button.
   default_model_vision: true
   request_timeout_seconds: 600
 
@@ -51,6 +52,22 @@ router:
   # what it can do. The model picks a service by meaning (any user language),
   # replacing the old keyword rules.
   instructions_dir: instructions
+
+# Plugins extend the model with tools it can call while answering. Each user enables and
+# disables them for their own account from the GUI's Plugins screen (stored in SQLite, off
+# by default); this block only carries connection settings.
+plugins:
+  firecrawl:
+    # Optional. Without a key the plugin runs on Firecrawl's free keyless tier, which is
+    # capped per IP address per day; add one (free, no card) for higher limits:
+    # https://www.firecrawl.dev
+    api_key: ${FIRECRAWL_API_KEY}
+    api_url: https://api.firecrawl.dev/v2
+    timeout_seconds: 60
+    # Results per web_search call and the character cap for a fetched page. Both keep
+    # one huge page from eating the context budget.
+    max_results: 5
+    max_page_chars: 12000
 
 # What the model receives with every job.
 context:

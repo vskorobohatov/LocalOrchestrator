@@ -4,12 +4,16 @@ import type { RootState, AppDispatch } from '../store';
 import { checking, setStatus, setReady } from '../store/slices/authSlice';
 import { clearAll } from '../store/slices/conversationsSlice';
 import {
+  clearOfflineIdentity,
   clearSessionToken,
   clearToken,
   fetchMe,
   getStoredToken,
   getSessionToken,
+  isNetworkError,
+  loadOfflineIdentity,
   logout as apiLogout,
+  saveOfflineIdentity,
   storeSessionToken,
   storeToken,
   unlock,
@@ -46,12 +50,21 @@ export function useAuth() {
         try {
           const me = await fetchMe();
           if (me.user !== null) {
+            saveOfflineIdentity(me.user.username);
             dispatch(setReady(me.user));
             return;
           }
           clearSessionToken();
         } catch (error) {
-          if (error instanceof Error && error.message === 'unauthorized') sessionRejected = true;
+          if (error instanceof Error && error.message === 'unauthorized') {
+            sessionRejected = true;
+          } else if (isNetworkError(error)) {
+            const identity = loadOfflineIdentity();
+            if (identity !== null) {
+              dispatch(setReady({ id: '', username: identity.username }));
+              return;
+            }
+          }
         }
       }
       const operator = getStoredToken();
@@ -79,6 +92,7 @@ export function useAuth() {
   const completeSignIn = useCallback(
     (token: string, user: AuthUser) => {
       storeSessionToken(token);
+      saveOfflineIdentity(user.username);
       dispatch(setReady(user));
     },
     [dispatch],
@@ -86,6 +100,7 @@ export function useAuth() {
 
   const signOutUser = useCallback(async () => {
     await apiLogout();
+    clearOfflineIdentity();
     dispatch(clearAll());
     dispatch(setStatus({ status: getStoredToken() === null ? 'locked' : 'account' }));
   }, [dispatch]);
@@ -93,6 +108,7 @@ export function useAuth() {
   const forgetDevice = useCallback(() => {
     clearSessionToken();
     clearToken();
+    clearOfflineIdentity();
     dispatch(clearAll());
     dispatch(setStatus({ status: 'locked' }));
   }, [dispatch]);
@@ -100,6 +116,7 @@ export function useAuth() {
   /** Fired by the api layer when a stored credential stops working. */
   const handleUnauthorized = useCallback(
     (notice: string | null) => {
+      clearOfflineIdentity();
       dispatch(clearAll());
       dispatch(setStatus({ status: getStoredToken() === null ? 'locked' : 'account', notice }));
     },

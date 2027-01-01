@@ -1,4 +1,6 @@
 
+import type { PluginInfo, PluginTestResult } from './types/plugin';
+
 export interface JobImage {
   file: string;
   url: string;
@@ -103,6 +105,38 @@ export type JobEvent =
 
 const OPERATOR_TOKEN_KEY = 'lo_token';
 const SESSION_TOKEN_KEY = 'lo_session';
+const IDENTITY_KEY = 'lo_identity';
+
+export interface OfflineIdentity {
+  username: string;
+  savedAt: number;
+}
+
+export function saveOfflineIdentity(username: string): void {
+  try {
+    localStorage.setItem(IDENTITY_KEY, JSON.stringify({ username, savedAt: Date.now() }));
+  } catch {
+  }
+}
+
+export function loadOfflineIdentity(): OfflineIdentity | null {
+  try {
+    const raw = localStorage.getItem(IDENTITY_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as Partial<OfflineIdentity>;
+    if (typeof parsed.username !== 'string' || parsed.username.length === 0) return null;
+    return { username: parsed.username, savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0 };
+  } catch {
+    return null;
+  }
+}
+
+export function clearOfflineIdentity(): void {
+  try {
+    localStorage.removeItem(IDENTITY_KEY);
+  } catch {
+  }
+}
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(OPERATOR_TOKEN_KEY);
@@ -138,6 +172,11 @@ export class MissingKeyError extends Error {
     super('orchestrator api key is not set');
     this.name = 'MissingKeyError';
   }
+}
+
+/** True when a fetch failed because the host did not answer at all, as opposed to answering with an error. */
+export function isNetworkError(error: unknown): boolean {
+  return error instanceof TypeError;
 }
 
 const API_BASE = (import.meta.env.VITE_APP_BASE ?? '').replace(/\/+$/, '');
@@ -338,5 +377,17 @@ export const api = {
   getJob: (id: string) => request<Job>(`api/jobs/${encodeURIComponent(id)}`),
   cancelJob: (id: string) => request<{ ok: boolean }>(`api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   releaseVram: () => request<{ ok: boolean }>('api/vram/release', { method: 'POST' }),
+
+  listPlugins: () => request<{ plugins: PluginInfo[] }>('api/plugins').then((r) => r.plugins),
+  setPluginEnabled: (id: string, enabled: boolean) =>
+    request<{ plugins: PluginInfo[] }>(`api/plugins/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ enabled }),
+    }).then((r) => r.plugins),
+  testPlugin: (id: string, query?: string) =>
+    request<PluginTestResult>(`api/plugins/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: JSON.stringify(query === undefined ? {} : { query }),
+    }),
   fetchBlobUrl,
 };

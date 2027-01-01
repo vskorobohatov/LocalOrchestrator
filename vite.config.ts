@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => {
   // resolves against the current route depth and 404s on deep links after a reload.
   const env = loadEnv(mode, fileURLToPath(new URL("./web", import.meta.url)));
   const appBase = (env.VITE_APP_BASE ?? "").replace(/\/+$/, "");
-  const base = appBase.length > 0 ? `${appBase}/` : "./";
+  const base = appBase.length > 0 ? `${appBase}/` : "/";
 
   return {
     plugins: [react()],

@@ -1,12 +1,14 @@
 .lo-auth {
-  height: 100%;
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--lo-space-4);
-  padding: var(--lo-space-5);
+  padding: calc(var(--lo-space-5) + var(--lo-safe-top)) var(--lo-space-5) var(--lo-space-5);
   overflow-y: auto;
+  overscroll-behavior: contain;
 
   &__card {
     width: min(420px, 100%);
@@ -262,6 +264,52 @@
 
   &__notice {
     color: var(--lo-warn);
+  }
+
+  &__offline {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--lo-space-2);
+    padding: var(--lo-space-3);
+    border-radius: var(--lo-radius-sm);
+    border: 1px solid color-mix(in srgb, var(--lo-err) 30%, var(--lo-border));
+    background: color-mix(in srgb, var(--lo-err) 7%, transparent);
+    animation: lo-fade 200ms ease;
+  }
+
+  &__offline-text {
+    margin: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lo-space-2);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--lo-muted);
+  }
+
+  &__offline-refresh {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lo-space-1);
+    padding: var(--lo-space-1) var(--lo-space-3);
+    border-radius: var(--lo-radius-sm);
+    border: 1px solid var(--lo-border-strong);
+    background: var(--lo-panel-2);
+    color: var(--lo-text);
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background var(--lo-dur) var(--lo-ease);
+
+    &:hover {
+      background: var(--lo-panel-3);
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--lo-ring);
+    }
   }
 
   &__foot {

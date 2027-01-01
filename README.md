@@ -130,6 +130,32 @@ sets it and the orchestrator uploads the attachments through ComfyUI's `/upload/
 them into the `image_slots`. While a job runs, sampler progress streams from ComfyUI's WebSocket
 (`/ws`) into the GUI as a step bar with an estimated time remaining.
 
+## Plugins
+
+Plugins add tools the model can call while answering, beyond images and escalation. Each one is a
+class in `src/plugins/` registered in `PluginRegistry`; the GUI's **Plugins** screen lists whatever
+the registry reports, so adding a plugin needs no UI change.
+
+| Plugin | Tools | What it does |
+| --- | --- | --- |
+| `web-search` | `web_search`, `web_fetch` | Searches the web and reads pages as markdown through Firecrawl, so answers can use current events, prices, specs and docs instead of training-data guesses. |
+
+- **Per account, off by default.** Each user enables plugins for themselves; state lives in SQLite
+  keyed by `(user_id, plugin)`, so one account's choice never affects another's jobs. A fresh install
+  and every new account start with plugins off, so nothing reaches the network unasked. The operator
+  token has its own bucket.
+- **Anyone signed in can change their own.** `PATCH /api/plugins/:id` acts on the calling account —
+  no operator token needed. Unauthenticated requests are still rejected.
+- **No key required.** Firecrawl serves a free keyless tier for `/search`, `/scrape` and `/parse`, so
+  the plugin works immediately with no account. Keyless is capped **per IP address per day** (both a
+  request count and a credit total); setting `FIRECRAWL_API_KEY` in `.env` lifts that to your plan's
+  limits. The Plugins screen states which mode is active.
+- **Bounded and non-blocking.** At most two plugin rounds per job, results capped by
+  `plugins.firecrawl.max_results` / `max_page_chars`, and a search never re-enters VRAM arbitration —
+  the job already holds the card, so a lookup only waits on the network. A failed or rate-limited
+  search degrades to a plain answer instead of failing the job; the model is told it could not verify
+  online.
+
 ## API
 
 | Route | Notes |
@@ -148,6 +174,9 @@ them into the `image_slots`. While a job runs, sampler progress streams from Com
 | `GET /api/jobs/:id/stream` | SSE: `state` / `snapshot` / `delta` / `reset` / `progress` / `done` / `error` / `cancelled` |
 | `GET /api/jobs` · `GET` / `DELETE /api/jobs/:id` | history · cancel |
 | `GET /api/state` | VRAM owner/usage, queue depth, workflows, `vision`, upload limits, RC reachability |
+| `GET /api/plugins` | plugin catalogue with this account's enable/key state |
+| `PATCH /api/plugins/:id` `{enabled}` | enable/disable a plugin for the calling account |
+| `POST /api/plugins/:id/test` `{query?}` | run one real search to verify the plugin |
 | `POST /api/vram/release` | stop strata + ComfyUI to free the card (never steam-vd) |
 | `GET /api/jobs/:id/artifacts/:file` | generated images |
 
@@ -163,13 +192,16 @@ src/api/server.ts   Fastify routes: auth, conversations, uploads, jobs, SSE stre
 src/api/rateLimit.ts fixed-window limiter for credential endpoints
 src/instructions.ts loader for the instructions/ service documentation
 src/router/         builds tool definitions + system prompt from instructions & workflows
+src/plugins/        plugin foundation: types.ts (contract), registry.ts (catalogue + enable state),
+                    webSearch.ts (Firecrawl search/scrape)
 src/vram/arbiter.ts exclusive ownership state machine, VRAM polling, RC-driven evict/load
 src/rc/client.ts    RemoteControl API client (start/stop/status with field values)
 src/tools/          llm.ts (streaming strata chat + vision parts), image.ts (ComfyUI runner,
                     i2i uploads, WebSocket progress)
-src/pipeline.ts     single-pass job queue: acquire -> chat-with-tools -> answer/image/escalate
+src/pipeline.ts     single-pass job queue: acquire -> chat-with-tools -> answer/image/escalate,
+                    with bounded plugin tool rounds between chat and answer
 src/events.ts       per-job pub/sub with text accumulator (SSE snapshot/replay)
-src/store/          SQLite: jobs.ts, users.ts (scrypt + sessions), conversations.ts
+src/store/          SQLite: jobs.ts, users.ts (scrypt + sessions), conversations.ts, plugins.ts
 web/                React + Vite GUI; components own their folder and SCSS file
 instructions/       markdown service documentation for the model
 workflows/          ComfyUI API-format templates + prompt/image-slot metadata
@@ -183,9 +215,10 @@ workflows/          ComfyUI API-format templates + prompt/image-slot metadata
   vision input for the last two user turns only (older ones stay GUI-visible).
 - Single-pass routing means an image request on a cold card first loads strata (the deciding
   model), then switches to ComfyUI — a few minutes on first start, inherent to "the model decides".
-- Text jobs start `default_model` (Inkling-2-Mini SQ-20 128K — vision-capable; it also does the
-  tool-calling). `escalate` re-runs the job once on `escalation_model` (Qwen4 by default);
-  any text streamed before an escalation is discarded and replayed by the stronger model.
+- Text jobs start `default_model` (Qwen4-35B-A3B GSQ-RCO Q3_K_XXS 512K — vision-capable; it also
+  does the tool-calling). `escalate` re-runs the job once on `escalation_model` (Qwen4 UD-Q8_K_XL
+  1M by default); any text streamed before an escalation is discarded and replayed by the
+  stronger model.
 - Jobs or messages interrupted by an orchestrator restart are marked failed on the next start.
 - Streaming behind nginx needs no extra config: the SSE route sends `X-Accel-Buffering: no` and
   a 15s heartbeat, but a proxy with an aggressive read timeout (<15s) would still drop idle streams.

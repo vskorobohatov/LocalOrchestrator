@@ -3,16 +3,19 @@ import { Outlet } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import type { AppDispatch } from '../../store';
 import { useAuth, SESSION_EXPIRED_NOTICE } from '../../hooks/useAuth';
+import { useConnection } from '../../hooks/useConnection';
 import { useConversations } from '../../hooks/useConversations';
 import { hasLegacyConversations, migrateLegacyConversations } from '../../hooks/legacyMigration';
 import { Sidebar } from '../Sidebar/Sidebar';
 import { AuthScreen } from '../AuthScreen/AuthScreen';
+import { OfflineNotice } from '../OfflineNotice/OfflineNotice';
 import { Spinner } from '../Spinner/Spinner';
 import './Layout.scss';
 
 export function Layout() {
   const dispatch = useDispatch<AppDispatch>();
   const { auth, handleUnauthorized } = useAuth();
+  const { status: connectionStatus, reconnect } = useConnection();
   const { loadList } = useConversations();
   const migrated = useRef(false);
 
@@ -49,10 +52,13 @@ export function Layout() {
     return <AuthScreen step={auth.status} notice={auth.notice} />;
   }
 
+  const offline = connectionStatus === 'offline';
+
   return (
     <div className="lo-layout">
-      <Sidebar />
+      <Sidebar connectionStatus={connectionStatus} onReconnect={reconnect} />
       <div className="lo-layout__main">
+        {offline && <OfflineNotice reconnecting={false} onReconnect={reconnect} />}
         <Outlet />
       </div>
     </div>

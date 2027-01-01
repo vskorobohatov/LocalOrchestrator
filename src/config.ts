@@ -32,6 +32,11 @@ export function expandEnvRefs(value: string, source: string): string {
   });
 }
 
+/** Like expandEnvRefs, but an unset variable resolves to an empty string instead of failing. */
+export function expandOptionalEnvRefs(value: string): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => process.env[name] ?? "");
+}
+
 const serverSchema = z.object({
   host: z.string().min(1).default("127.0.0.1"),
   port: z.number().int().min(1).max(65535).default(8094),
@@ -74,6 +79,18 @@ const routerSchema = z.object({
   instructions_dir: z.string().min(1).default("instructions"),
 });
 
+const firecrawlSchema = z.object({
+  api_key: z.string().default(""),
+  api_url: z.string().min(1).default("https://api.firecrawl.dev/v2"),
+  timeout_seconds: z.number().int().min(5).max(300).default(60),
+  max_results: z.number().int().min(1).max(10).default(5),
+  max_page_chars: z.number().int().min(1000).max(200_000).default(12_000),
+});
+
+const pluginsSchema = z.object({
+  firecrawl: firecrawlSchema.prefault({}),
+});
+
 const contextSchema = z.object({
   max_history_messages: z.number().int().min(0).max(200).default(20),
   attachment_turns: z.number().int().min(1).max(10).default(2),
@@ -101,6 +118,7 @@ export const configSchema = z.object({
   comfyui: comfyuiSchema.prefault({}),
   vram: vramSchema.prefault({}),
   router: routerSchema.prefault({}),
+  plugins: pluginsSchema.prefault({}),
   context: contextSchema.prefault({}),
   uploads: uploadsSchema.prefault({}),
   auth: authSchema.prefault({}),
@@ -154,5 +172,6 @@ export function loadConfig(rootDir: string): OrchestratorConfig {
     }
     throw error;
   }
+  config.plugins.firecrawl.api_key = expandOptionalEnvRefs(config.plugins.firecrawl.api_key);
   return config;
 }
